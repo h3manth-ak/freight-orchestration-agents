@@ -23,6 +23,7 @@ CREDIT = {"ACME": 100_000, "SMALLCO": 20_000}
 
 # What a reviewer may change on a shipment that has already been parsed.
 REVISABLE = {"budget_usd", "deadline_days"}
+MODES = ("air", "sea", "rail")
 
 
 def fresh_request() -> dict:
@@ -219,13 +220,16 @@ def refused(code: str, detail: str) -> dict:
 
 def replan(state: AgentState, decision: dict) -> dict:
     """Apply a reviewer's changes and discard everything derived from the old plan."""
-    updates, modes = decision.get("updates") or {}, decision.get("allowed_modes") or []
-    if not isinstance(updates, dict) or not isinstance(modes, list):
-        return refused("INVALID_UPDATES", "updates must be a mapping, allowed_modes a list")
+    updates = decision.get("updates") or {}
+    # omitted keeps the earlier restriction; [] lifts it
+    modes = decision.get("allowed_modes", state.get("allowed_modes") or [])
+    if not isinstance(updates, dict) or not (
+            isinstance(modes, list) and all(m in MODES for m in modes)):
+        return refused("INVALID_UPDATES", f"updates must be a mapping, modes from {MODES}")
     current = state.get("shipment")
     # On a parsed shipment only commercial terms may change. Parties and cargo
     # (including hazmat) need a new request.
-    locked = sorted(updates.keys() - REVISABLE) if current else []
+    locked = sorted(map(str, updates.keys() - REVISABLE)) if current else []
     if locked:
         return refused("PROTECTED_FIELD", f"cannot change {locked}")
     try:

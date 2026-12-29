@@ -67,3 +67,17 @@ def test_completing_a_request_cannot_drop_its_hazmat_number(monkeypatch):
 
 def test_reroutes_are_capped():
     assert "reroute" not in nodes.allowed_actions({"reroute_count": 2})
+
+
+def test_mode_restriction_is_kept_until_lifted(monkeypatch):
+    base = {"action": "reroute", "reviewer": "a"}
+    kept = decide(monkeypatch, base, allowed_modes=["rail"])
+    assert kept["allowed_modes"] == ["rail"]
+    lifted = decide(monkeypatch, {**base, "allowed_modes": []}, allowed_modes=["rail"])
+    assert lifted["allowed_modes"] == []
+
+
+@pytest.mark.parametrize("modes", [["Sea"], ["truck"], "sea"])
+def test_unknown_modes_do_not_use_up_a_reroute(monkeypatch, modes):
+    out = decide(monkeypatch, {"action": "reroute", "reviewer": "a", "allowed_modes": modes})
+    assert refusal(out) == "INVALID_UPDATES"

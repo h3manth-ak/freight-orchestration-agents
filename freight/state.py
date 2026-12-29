@@ -10,7 +10,7 @@ MAX_MESSAGES = 12   # rolling window of conversational context
 MAX_ERRORS = 10     # rolling window of error history
 MAX_DETAIL = 200    # characters kept per error
 MAX_RETRIES = 3     # per MCP-backed node
-MAX_REROUTES = 2    # human-initiated replans per thread
+MAX_REROUTES = 2    # human-initiated replans per request
 RESET = "__reset__"
 
 
