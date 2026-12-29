@@ -197,3 +197,32 @@ def test_an_override_is_held_if_screening_is_down():
                  quote_hash=paused(out)["quote_hash"])
     assert not out.get("dispatch_id")
     assert paused(out)["violations"][0]["code"] == "SCREENING_UNAVAILABLE"
+
+
+def test_old_quote_is_refused_after_a_reroute():
+    graph, config, out = start()
+    old = paused(out)["quote_hash"]
+    out = resume(graph, config, action="reroute", updates={"budget_usd": 46000})
+    assert paused(out)["quote_hash"] != old
+    out = resume(graph, config, action="approve_override", quote_hash=old)
+    assert out["errors"][-1]["code"] == "STALE_APPROVAL" and not out.get("dispatch_id")
+    out = resume(graph, config, action="approve_override",
+                 quote_hash=paused(out)["quote_hash"])
+    assert out["status"] == "DISPATCHED"
+
+
+def test_reroute_cap_end_to_end():
+    graph, config, out = start()
+    for _ in range(2):
+        out = resume(graph, config, action="reroute")
+    assert paused(out)["allowed_actions"] == ["terminate", "approve_override"]
+
+
+@pytest.mark.parametrize("decision", ["approve", {}, {"action": "reroute"}])
+def test_malformed_resume_values_pause_again(decision):
+    graph, config, _ = start()
+    out = graph.invoke(Command(resume=decision), config)
+    assert paused(out) and not out.get("status") and not out.get("dispatch_id")
+    # LangGraph reads {} as "resume nothing", so only other values reach the node
+    if decision != {}:
+        assert out["errors"][-1]["code"] == "INVALID_DECISION"
