@@ -131,5 +131,8 @@ def test_the_pause_lists_only_what_is_still_wrong():
     errors = [{"node": n, "code": "c", "detail": "d", "attempt": 1, "request_id": "r"}
               for n in ("logistics", "compliance", "sanctions")]
     state = {"request_id": "r", "errors": errors, "logistics": {"lane": None},
-             "screening": {"status": "CLEAR"}}
+             "screening": {"status": "CLEAR"},
+             "retry_counts": {"logistics": 1, "compliance": 1}}
     assert [e["node"] for e in nodes.recent_errors(state)] == ["compliance"]
+    # after a reroute the counters are reset, so the old plan's errors drop out
+    assert nodes.recent_errors({**state, "logistics": None, "retry_counts": {}}) == []

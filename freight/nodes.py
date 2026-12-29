@@ -371,7 +371,9 @@ def human_override(state: AgentState) -> dict:
 
 def recent_errors(state: AgentState) -> list:
     """What is still wrong: failures not since recovered from, and the last refusal."""
-    failing = {n for n in ("logistics", "compliance") if not state.get(n)}
+    # a counter means it failed under the current plan: a reroute resets them
+    counts = state.get("retry_counts") or {}
+    failing = {n for n in ("logistics", "compliance") if counts.get(n) and not state.get(n)}
     if (state.get("screening") or {}).get("status") == "UNKNOWN":
         failing.add("sanctions")
     mine = [e for e in state.get("errors") or []
