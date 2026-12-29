@@ -2,8 +2,9 @@
 from langchain_core.messages import AIMessage
 from pydantic import ValidationError
 
+from .mcp_client import ToolFailure, screen_parties
 from .parser import Extractor
-from .state import AgentState, Shipment
+from .state import MAX_RETRIES, AgentState, Shipment
 
 MAX_REQUEST = 4000   # characters; longer input is refused before any model sees it
 
@@ -38,3 +39,32 @@ def make_router(extract: Extractor):
                 "messages": say(f"Parsed {shipment.origin}->{shipment.destination}")}
 
     return input_router
+
+
+# ---- Node 2 ----------------------------------------------------------------
+def sanctions_agent(state: AgentState) -> dict:
+    """Fails closed: no verdict means no logistics computing."""
+    s = state["shipment"]
+    errors: list = []
+    for attempt in range(1, MAX_RETRIES + 1):
+        try:
+            result, ref = screen_parties([s["shipper"], s["consignee"]])
+            break
+        except ToolFailure as exc:
+            errors.append({"node": "sanctions", "code": exc.code,
+                           "detail": exc.detail, "attempt": attempt})
+    else:
+        return {"errors": errors, "screening": {"status": "UNKNOWN"},
+                "violations": [violation("SCREENING_UNAVAILABLE", "sanctions tool failed")]}
+
+    verdicts = {h.verdict for h in result.results}
+    status = "DENIED" if "DENIED" in verdicts else "REVIEW" if "REVIEW" in verdicts else "CLEAR"
+    hits = [h.name for h in result.results if h.verdict != "CLEAR"]
+    update: dict = {"errors": errors,
+                    "screening": {"status": status, "hits": hits, "ref": ref},
+                    "messages": say(f"Sanctions screening: {status}")}
+    if status == "REVIEW":
+        update["violations"] = [violation("SANCTIONS_REVIEW", f"possible match: {hits}")]
+    if status == "DENIED":
+        update["status"] = "BLOCKED_SANCTIONS"
+    return update
