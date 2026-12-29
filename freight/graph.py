@@ -31,7 +31,7 @@ def build_graph(checkpointer=None, extract: Extractor = rule_extractor):
         "trigger_mcp_schema_retry": "fanout",
         "interrupt_for_human_override": "human"})
     g.add_conditional_edges("human", routing.after_human,
-                            {"human": "human", "sanctions": "sanctions",
+                            {"human": "human", "sanctions": "sanctions", "router": "router",
                              "dispatch": "dispatch", "end": END})
     g.add_conditional_edges("dispatch", routing.after_dispatch,
                             {"human": "human", "end": END})

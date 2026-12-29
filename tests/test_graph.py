@@ -6,6 +6,7 @@ from langgraph.types import Command
 
 from freight import mcp_server, nodes
 from freight.graph import build_graph
+from freight.parser import rule_extractor
 
 REQUEST = ("customer_id: ACME; shipper: Northwind; consignee: Rhine; origin: US; "
            "destination: DE; cargo: batteries; weight_kg: 12000; cargo_value_usd: 100000; "
@@ -271,3 +272,21 @@ def test_the_pause_says_why_a_decision_was_refused():
     out = graph.invoke(Command(resume={"action": "approve_override", "reviewer": "a",
                                        "quote_hash": "old"}), config)
     assert out["__interrupt__"][0].value["recent_errors"][-1]["code"] == "STALE_APPROVAL"
+
+
+def test_extraction_can_be_retried_after_an_outage():
+    calls = []
+
+    def flaky(text):
+        calls.append(text)
+        if len(calls) == 1:
+            raise RuntimeError("model unavailable")
+        return rule_extractor(text)
+
+    graph = build_graph(InMemorySaver(), flaky)
+    config = {"configurable": {"thread_id": "retry"}}
+    out = graph.invoke({"raw_request": REQUEST}, config)
+    assert "retry_extraction" in out["__interrupt__"][0].value["allowed_actions"]
+    out = graph.invoke(Command(resume={"action": "retry_extraction", "reviewer": "a"}), config)
+    assert calls == [REQUEST, REQUEST] and out["shipment"]["budget_usd"] == 45000
+    assert out["decisions"][-1]["action"] == "retry_extraction"

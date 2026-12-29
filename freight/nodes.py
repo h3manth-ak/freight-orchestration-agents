@@ -134,7 +134,10 @@ def make_router(extract: Extractor):
         if shipment.hazmat_un_number and shipment.hazmat_un_number not in declared:
             found = f"{shipment.hazmat_un_number} is not written in the request"
             return {**reject("HAZMAT_UNRESOLVED", found, text), "hazmat_required": True}
-        return {**fresh_request(), "declared_un": declared, "shipment": shipment.model_dump(), "raw_request": "", "violations": [],
+        kept = state.get("decisions") or []
+        if (state.get("human_decision") or {}).get("action") != "retry_extraction":
+            kept = []
+        return {**fresh_request(), "decisions": kept, "declared_un": declared, "shipment": shipment.model_dump(), "raw_request": "", "violations": [],
                 "messages": say(f"Parsed {shipment.origin}->{shipment.destination}")}
 
     return input_router
@@ -275,6 +278,8 @@ def allowed_actions(state: AgentState) -> list[str]:
         actions.append("reroute")
     if violations and all(v["waivable"] for v in violations):
         actions.append("approve_override")
+    if {v["code"] for v in violations} == {"EXTRACTION_FAILED"}:
+        actions.append("retry_extraction")   # the model may only have been unavailable
     if {v["code"] for v in violations} == {"SANCTIONS_REVIEW"}:
         actions.append("clear_match")
     return actions
@@ -371,6 +376,8 @@ def review(state: AgentState) -> dict:
     if action == "terminate":
         return {"human_decision": recorded(decision), "status": "TERMINATED",
                 "decisions": history(state, decision)}
+    if action == "retry_extraction":   # the request text is still in state
+        return {"human_decision": recorded(decision), "decisions": history(state, decision)}
     if action == "clear_match":
         screening = state.get("screening") or {}
         reason = decision.get("reason")
