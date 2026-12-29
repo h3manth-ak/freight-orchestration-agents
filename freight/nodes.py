@@ -4,12 +4,20 @@ import re
 from langchain_core.messages import AIMessage
 from pydantic import ValidationError
 
-from .mcp_client import ToolFailure, screen_parties
+from .mcp_client import Customs, Routes, ToolFailure, call_tool, screen_parties
 from .parser import Extractor
-from .state import MAX_RETRIES, AgentState, Shipment
+from .state import MAX_RETRIES, RESET, AgentState, Shipment
 
 MAX_REQUEST = 4000   # characters; longer input is refused before any model sees it
 UN_NUMBER = re.compile(r"\bUN[\s-]?([0-9]{4})\b", re.IGNORECASE)
+
+
+def fresh_request() -> dict:
+    """Nothing derived from an earlier request on this thread may carry over."""
+    return {"screening": None, "logistics": None, "compliance": None, "status": None,
+            "dispatch_id": None, "total_cost_usd": None, "quote_hash": None,
+            "human_decision": None, "reroute_count": 0, "allowed_modes": [],
+            "retry_counts": {RESET: 1}}
 
 
 def say(text: str) -> list:
@@ -20,11 +28,17 @@ def violation(code: str, detail: str, waivable: bool = False) -> dict:
     return {"code": code, "detail": detail[:200], "waivable": waivable}
 
 
+def failure(node: str, exc: ToolFailure, state: AgentState) -> dict:
+    attempt = state.get("retry_counts", {}).get(node, 0) + 1
+    return {"retry_counts": {node: 1},
+            "errors": [{"node": node, "code": exc.code, "detail": exc.detail, "attempt": attempt}]}
+
+
 # ---- Node 1 ----------------------------------------------------------------
 def make_router(extract: Extractor):
     def reject(code: str, detail: str, text: str) -> dict:
         # nothing was parsed, so keep the (capped) text for the human reviewer
-        return {"shipment": None, "raw_request": text[:MAX_REQUEST],
+        return {**fresh_request(), "shipment": None, "raw_request": text[:MAX_REQUEST],
                 "violations": [violation(code, detail)],
                 "messages": say(f"Cannot parse request: {detail[:200]}")}
 
@@ -46,7 +60,7 @@ def make_router(extract: Extractor):
         if declared - {shipment.hazmat_un_number}:
             return reject("HAZMAT_UNRESOLVED", f"UN numbers not captured: {sorted(declared)}",
                           text)
-        return {"shipment": shipment.model_dump(), "raw_request": "", "violations": [],
+        return {**fresh_request(), "shipment": shipment.model_dump(), "raw_request": "", "violations": [],
                 "messages": say(f"Parsed {shipment.origin}->{shipment.destination}")}
 
     return input_router
@@ -80,3 +94,54 @@ def sanctions_agent(state: AgentState) -> dict:
     if status == "DENIED":
         update["status"] = "BLOCKED_SANCTIONS"
     return update
+
+
+def fanout(state: AgentState) -> dict:
+    """Single entry to 3A/3B, so a later retry can re-trigger both."""
+    return {}
+
+
+# ---- Node 3A ---------------------------------------------------------------
+def logistics_agent(state: AgentState) -> dict:
+    if state.get("logistics"):       # already succeeded: retries do not redo it
+        return {}
+    s = state["shipment"]
+    try:
+        routes, ref = call_tool("find_routes", {
+            "origin": s["origin"], "destination": s["destination"],
+            "weight_kg": s["weight_kg"], "hazmat": bool(s["hazmat_un_number"])}, Routes)
+    except ToolFailure as exc:
+        return failure("logistics", exc, state)
+
+    allowed = state.get("allowed_modes") or []
+    lanes = [ln for ln in routes.lanes
+             if (not allowed or ln.mode in allowed)
+             and (ln.accepts_dg or not s["hazmat_un_number"])]
+    in_time = [ln for ln in lanes if ln.transit_days <= s["deadline_days"]]
+    # cheapest lane that meets the deadline; if none does, offer the fastest
+    if in_time:
+        best = min(in_time, key=lambda ln: (ln.cost_usd, ln.transit_days))
+    else:
+        best = min(lanes, key=lambda ln: (ln.transit_days, ln.cost_usd), default=None)
+    return {"logistics": {"lane": best.model_dump() if best else None,
+                          "options": len(lanes), "ref": ref},
+            "messages": say(f"Lane: {best.lane_id if best else 'none'}")}
+
+
+# ---- Node 3B ---------------------------------------------------------------
+def compliance_agent(state: AgentState) -> dict:
+    if state.get("compliance"):
+        return {}
+    s = state["shipment"]
+    try:
+        customs, ref = call_tool("assess_customs", {
+            "origin": s["origin"], "destination": s["destination"],
+            "cargo_value_usd": s["cargo_value_usd"],
+            "hazmat_un_number": s["hazmat_un_number"]}, Customs)
+        if s["hazmat_un_number"] and "dangerous_goods_declaration" not in customs.documents:
+            raise ToolFailure("MCP_SCHEMA_MISMATCH",
+                              f"{ref} no dangerous goods declaration for hazmat cargo")
+    except ToolFailure as exc:
+        return failure("compliance", exc, state)
+    return {"compliance": {**customs.model_dump(), "ref": ref},
+            "messages": say(f"Duties ${customs.duty_usd:,}")}

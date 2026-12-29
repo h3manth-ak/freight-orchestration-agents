@@ -38,6 +38,7 @@ class Lane(Reply):
     mode: str = Field(max_length=20)
     cost_usd: int = Field(gt=0)
     transit_days: int = Field(gt=0)
+    accepts_dg: bool   # required: silence does not mean dangerous goods are allowed
 
 
 class Routes(Reply):
