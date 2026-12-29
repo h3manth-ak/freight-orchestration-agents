@@ -32,10 +32,10 @@ def _verdict(name: str) -> str:
     folded = _fold(name)
     if folded in DENIED:
         return "DENIED"
-    # The lists are in Latin script. A name with any other letter, such as a
-    # Cyrillic look-alike, cannot be compared with them, so a person has to.
-    foreign = any(c.isalpha() and not c.isascii() for c in folded)
-    return "REVIEW" if folded in REVIEW or foreign else "CLEAR"
+    # The lists are plain ASCII. Anything else (a Cyrillic look-alike, a blank or
+    # control character) cannot be compared with them, so a person has to.
+    comparable = folded.isascii() and folded.isprintable()
+    return "CLEAR" if comparable and folded not in REVIEW else "REVIEW"
 
 
 def _faulty(tool: str) -> bool:

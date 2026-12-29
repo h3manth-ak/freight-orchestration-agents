@@ -109,7 +109,7 @@ def draft_fields(draft: Draft) -> dict:
     # after the hazard check, which must still bind a reviewer who completes the fields
     if draft.multiple_shipments:
         raise MultipleShipments("more than one shipment: submit each one separately",
-                                draft.dangerous_goods)
+                                draft.dangerous_goods or bool(draft.hazmat_un_number))
     fields = draft.model_dump(exclude={"intent", "dangerous_goods", "unidentified_hazard",
                                        "multiple_shipments"})
     if fields["hazmat_un_number"]:   # "UN 3480" and "un-3480" mean UN3480

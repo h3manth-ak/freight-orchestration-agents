@@ -42,6 +42,11 @@ UN_NUMBER = re.compile(
     rf"({_ONE}(?:{_NOTE}\s*{_JOIN}\s*(?:UN\s*{_ONE}|{_ONE}{_FIGURE}))*)", re.IGNORECASE)
 
 
+# A `key: value` request that names a hazard, even under a mistyped key or in text
+# the offline reader then rejects
+HAZARD_KEY = re.compile(r"(?:hazmat|hazard|dangerous)[a-z_ ]*:", re.IGNORECASE)
+
+
 # Fixed text: the model only says which kind of message it was, never what to reply.
 REPLIES = {
     "about_assistant": (
@@ -151,11 +156,14 @@ def failure(node: str, exc: ToolFailure, state: AgentState) -> dict:
 
 # ---- Node 1 ----------------------------------------------------------------
 def make_router(extract: Extractor):
-    def reject(code: str, detail: str, text: str) -> dict:
+    def reject(code: str, detail: str, text: str, hazardous: bool = False) -> dict:
+        if getattr(extract, "deterministic", False):
+            hazardous = hazardous or bool(HAZARD_KEY.search(text))
         # nothing was parsed, so keep the (capped) text for the human reviewer
         return {**fresh_request(), "shipment": None, "raw_request": text[:MAX_REQUEST],
                 "declared_un": un_numbers(text)[:10],   # from the full text, not the kept part
                 "violations": [violation(code, detail)],
+                "hazmat_required": hazardous,
                 "messages": say(f"Cannot parse request: {detail[:200]}")}
 
     def read(state: AgentState) -> dict:
@@ -179,13 +187,11 @@ def make_router(extract: Extractor):
                     "messages": say(REPLIES[exc.kind])}
         except ValidationError as exc:
             names = ", ".join(".".join(map(str, e["loc"])) or "request" for e in exc.errors())
-            return {**reject("INCOMPLETE_REQUEST", f"missing/invalid: {names}", text),
-                    "hazmat_required": hazardous}
+            return reject("INCOMPLETE_REQUEST", f"missing/invalid: {names}", text, hazardous)
         except MultipleShipments as exc:
-            return {**reject("MULTIPLE_SHIPMENTS", str(exc), text),
-                    "hazmat_required": exc.hazardous}
+            return reject("MULTIPLE_SHIPMENTS", str(exc), text, exc.hazardous)
         except UnidentifiedHazard as exc:
-            return {**reject("HAZMAT_UNRESOLVED", str(exc), text), "hazmat_required": True}
+            return reject("HAZMAT_UNRESOLVED", str(exc), text, True)
         except Exception as exc:   # model or parser boundary: fail to a human
             # only a model can succeed on a second try
             code = ("INVALID_REQUEST" if getattr(extract, "deterministic", False)
@@ -194,11 +200,11 @@ def make_router(extract: Extractor):
         # whoever extracted it, every UN number in the text must be accounted for
         declared = un_numbers(text)
         if set(declared) - {shipment.hazmat_un_number}:
-            return {**reject("HAZMAT_UNRESOLVED", f"UN numbers not captured: {declared}",
-                             text), "hazmat_required": hazardous}
+            return reject("HAZMAT_UNRESOLVED", f"UN numbers not captured: {declared}",
+                          text, hazardous)
         if shipment.hazmat_un_number and shipment.hazmat_un_number not in declared:
             found = f"{shipment.hazmat_un_number} is not written in the request"
-            return {**reject("HAZMAT_UNRESOLVED", found, text), "hazmat_required": True}
+            return reject("HAZMAT_UNRESOLVED", found, text, True)
         return {**fresh_request(), "declared_un": declared,
                 "shipment": shipment.model_dump(), "raw_request": "", "violations": [],
                 "messages": say(f"Parsed {shipment.origin}->{shipment.destination}")}

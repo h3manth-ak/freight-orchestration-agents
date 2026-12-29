@@ -26,7 +26,11 @@ def test_a_disguised_denied_name_is_still_denied(name):
 
 
 @pytest.mark.parametrize("name", ["V\u043elkov Arms Trading", "Rhine \u041aoatings",
-                                  "Volkov\u3164 Arms Trading X\u00f8"])
+                                  "Volkov\u3164 Arms Trading X\u00f8",
+                                  "Volkov\x01 Arms Trading", "Volkov\x7f Arms Trading",
+                                  "Volkov\u2800 Arms Trading", "V\u3007lkov Arms Trading",
+                                  "V\u07c0lkov Arms Trading", "Volkov\u0903 Arms Trading",
+                                  "Volkov\U000e0000 Arms Trading"])
 def test_a_name_the_lists_cannot_be_compared_with_goes_to_a_human(name):
     assert screen(name) == "REVIEW"
 
@@ -49,7 +53,8 @@ def draft(**changes):
 
 @pytest.mark.parametrize("changes", [
     {"budget_usd": None}, {"multiple_shipments": True}, {},
-    {"budget_usd": None, "dangerous_goods": False}])
+    {"budget_usd": None, "dangerous_goods": False},
+    {"multiple_shipments": True, "dangerous_goods": False}])
 def test_a_rejected_dangerous_request_still_needs_a_un_number(changes):
     # the number the model reported is not one the text check can find
     graph = build_graph(InMemorySaver(), lambda text: draft_fields(draft(**changes)))
@@ -66,3 +71,28 @@ def test_a_domestic_request_is_not_accepted():
     out = make_router(rule_extractor)({"raw_request": text})
     assert out["shipment"] is None
     assert out["violations"][0]["detail"] == "missing/invalid: destination"
+
+
+def request_text(**changes):
+    return "; ".join(f"{k}: {v}" for k, v in {**SHIPMENT, **changes}.items())
+
+
+def complete(text, **updates):
+    """Reject a request offline, then let a reviewer fill in the fields."""
+    graph = build_graph(InMemorySaver())
+    config = {"configurable": {"thread_id": "t"}}
+    graph.invoke({"raw_request": text}, config)
+    decision = {"action": "reroute", "reviewer": "a", "updates": {**SHIPMENT, **updates}}
+    return graph.invoke(Command(resume=decision), config)
+
+
+@pytest.mark.parametrize("tail", ["hazmat_un: 3480", "hazmat_un_number: 3480; fragile",
+                                  "dangerous goods: yes"])
+def test_a_hazard_the_offline_reader_rejects_still_needs_a_un_number(tail):
+    out = complete(f"{request_text()}; {tail}")
+    assert out.get("status") is None and out["refusal"]["code"] == "HAZMAT_UNRESOLVED"
+
+
+def test_a_reviewer_cannot_complete_a_domestic_shipment():
+    out = complete("origin: US", destination="US")
+    assert out.get("status") is None and out["refusal"]["code"] == "INVALID_UPDATES"

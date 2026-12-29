@@ -102,6 +102,7 @@ MAX_RETRIES = 3              # tool attempts per MCP-backed node, per plan
 MAX_REROUTES = 2             # human replans per request
 MAX_OUTAGE_RETRIES = 3       # replans after a screening outage
 MAX_EXTRACTION_RETRIES = 3   # re-reads after a model failure
+RESET = "__reset__"          # in a counter update: clear every counter
 
 class Shipment(BaseModel):   # Node 1 output; unknown fields are rejected
     customer_id: str         # names: 1-200 characters, normalised
@@ -192,6 +193,17 @@ The auditor writes `route`; the edge only reads it, so the choice is checkpointe
 
 ```python
 # routing.py
+def after_router(state):
+    if state.get("status") == "ANSWERED":
+        return "end"                 # not a freight request
+    return "sanctions" if state.get("shipment") else "human"
+
+def after_sanctions(state):
+    status = state["screening"]["status"]
+    if status == "DENIED":
+        return "blocked"             # terminal: no human can override
+    return "fanout" if status == "CLEAR" else "human"
+
 def after_auditor(state: AgentState) -> Route:
     return state["route"]
 
@@ -384,11 +396,12 @@ business rule. Each keeps its own checkpoints and mock ledger.
 
 **Compliance and approval**
 - Screening covers party names only (the customer by its ID); no country or goods
-  embargo checks. Matching ignores case, accents, spacing and invisible characters, and is
-  otherwise exact: punctuation, spelling variants and aliases are not matched.
-- A name with a letter outside A-Z once accents are removed (another script, or letters
-  such as "ø") is a possible match, even when legitimate. A reviewer can clear it,
-  including a deliberate look-alike of a denied name. Look-alikes within A-Z, such as a
+  embargo checks. Matching ignores case, accents, extra spaces and common invisible characters,
+  and is otherwise exact: punctuation, word spacing, spelling variants and aliases are not
+  matched.
+- A name with any character outside printable ASCII once accents are removed (another
+  script, "ø", a curly apostrophe) is a possible match, even when legitimate. A reviewer can clear it,
+  including a deliberate look-alike of a denied name. Look-alikes within ASCII, such as a
   zero for an "O", are not detected.
 - Lane acceptance of dangerous goods is taken from the routing tool.
 - `reviewer` is free text. There are no approval authority levels, so anyone who can
