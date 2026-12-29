@@ -33,6 +33,10 @@ def fresh_request() -> dict:
             "route": None, "retry_counts": {RESET: 1}}
 
 
+def un_numbers(text: str) -> list[str]:
+    return sorted({"UN" + digits for digits in UN_NUMBER.findall(text)})
+
+
 def say(text: str) -> list:
     return [AIMessage(content=text)]
 
@@ -52,6 +56,7 @@ def make_router(extract: Extractor):
     def reject(code: str, detail: str, text: str) -> dict:
         # nothing was parsed, so keep the (capped) text for the human reviewer
         return {**fresh_request(), "shipment": None, "raw_request": text[:MAX_REQUEST],
+                "declared_un": un_numbers(text),   # from the full text, not the kept part
                 "violations": [violation(code, detail)],
                 "messages": say(f"Cannot parse request: {detail[:200]}")}
 
@@ -69,11 +74,11 @@ def make_router(extract: Extractor):
         except Exception as exc:   # model or parser boundary: fail to a human
             return reject("EXTRACTION_FAILED", f"{type(exc).__name__}: {exc}", text)
         # whoever extracted it, every UN number in the text must be accounted for
-        declared = {"UN" + digits for digits in UN_NUMBER.findall(text)}
-        if declared - {shipment.hazmat_un_number}:
-            return reject("HAZMAT_UNRESOLVED", f"UN numbers not captured: {sorted(declared)}",
+        declared = un_numbers(text)
+        if set(declared) - {shipment.hazmat_un_number}:
+            return reject("HAZMAT_UNRESOLVED", f"UN numbers not captured: {declared}",
                           text)
-        return {**fresh_request(), "shipment": shipment.model_dump(), "raw_request": "", "violations": [],
+        return {**fresh_request(), "declared_un": declared, "shipment": shipment.model_dump(), "raw_request": "", "violations": [],
                 "messages": say(f"Parsed {shipment.origin}->{shipment.destination}")}
 
     return input_router
@@ -227,9 +232,9 @@ def replan(state: AgentState, decision: dict) -> dict:
         shipment = Shipment.model_validate({**(current or {}), **updates})
     except ValidationError as exc:
         return refused("INVALID_UPDATES", str(exc))
-    declared = {"UN" + d for d in UN_NUMBER.findall(state.get("raw_request") or "")}
-    if declared - {shipment.hazmat_un_number}:
-        return refused("HAZMAT_UNRESOLVED", f"request mentions {sorted(declared)}")
+    declared = state.get("declared_un") or []
+    if set(declared) - {shipment.hazmat_un_number}:
+        return refused("HAZMAT_UNRESOLVED", f"request mentions {declared}")
     return {**fresh_request(), "request_id": state.get("request_id"),
             "human_decision": decision, "shipment": shipment.model_dump(),
             "raw_request": "", "violations": [], "allowed_modes": modes,

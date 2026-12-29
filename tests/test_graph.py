@@ -169,3 +169,11 @@ def test_possible_sanctions_match_cannot_be_approved():
     graph, config, out = start(WITHIN_BUDGET.replace("Rhine", "Orion Global Holdings"))
     out = resume(graph, config, action="approve_override", quote_hash=None)
     assert paused(out) and not out.get("logistics")
+
+
+def test_hazmat_beyond_the_kept_text_is_still_required():
+    graph, config, _ = start("x" * 5000 + " UN3480")
+    fields = dict(part.split(": ") for part in WITHIN_BUDGET.split("; "))
+    del fields["hazmat_un_number"]
+    out = resume(graph, config, action="reroute", updates=fields)
+    assert paused(out) and out["errors"][-1]["code"] == "HAZMAT_UNRESOLVED"

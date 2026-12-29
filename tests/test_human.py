@@ -61,7 +61,7 @@ def test_reroute_cannot_change_parties_or_cargo(monkeypatch, updates):
 
 def test_completing_a_request_cannot_drop_its_hazmat_number(monkeypatch):
     fields = {**SHIPMENT, "hazmat_un_number": None}
-    out = reroute(monkeypatch, fields, shipment=None, raw_request="batteries UN3480")
+    out = reroute(monkeypatch, fields, shipment=None, declared_un=["UN3480"])
     assert refusal(out) == "HAZMAT_UNRESOLVED"
 
 
