@@ -19,12 +19,12 @@ from .state import MAX_REROUTES, MAX_RETRIES, RESET, AgentState, Shipment
 
 MAX_REQUEST = 4000   # characters; longer input is refused before any model sees it
 # UN3480, U.N. 3480, UNNo3480, "UN numbers 3480, 3090", with any dash or bracket
-_SEP = r"[\s#:().\[\]\-\u2010-\u2015\u2212]*"
+_SEP = r"[\s#:=().\[\]\-\u2010-\u2015\u2212]*"
 # a listed number is not a UN number if it is plainly a weight, a price or a duration
 _FIGURE = (r"(?![.,][0-9])(?!\s*(?:kg|kgs|kilos?|kilograms?|t|tonnes?|tons?|lbs?|pounds?|usd|"
            r"eur|dollars?|euros?|days?|weeks?)\b)")
 UN_NUMBER = re.compile(
-    rf"\bU\.?\s*N\.?{_SEP}(?:(?:numbers?|num|nos?|nr)(?![a-z]){_SEP})?"
+    rf"\bU\.?\s*N\.?{_SEP}(?:(?:numbers?|num|nos?|nr|code)(?![a-z]){_SEP}(?:(?:is|are)\b{_SEP})?)?"
     r"([0-9]{4}(?:\s*(?:[,/&+;]|and\b|or\b)\s*(?:UN\s*[0-9]{4}|[0-9]{4}\b" + _FIGURE + r"))*)\b", re.IGNORECASE)
 
 
