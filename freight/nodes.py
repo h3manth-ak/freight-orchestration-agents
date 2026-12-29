@@ -69,7 +69,9 @@ def violation(code: str, detail: str, waivable: bool = False) -> dict:
 
 def failure(node: str, exc: ToolFailure, state: AgentState) -> dict:
     attempt = state.get("retry_counts", {}).get(node, 0) + 1
-    return {"retry_counts": {node: 1},
+    # the tool rejected the input itself: asking again cannot help
+    spent = MAX_RETRIES - attempt + 1 if exc.code == "MCP_TOOL_ERROR" else 1
+    return {"retry_counts": {node: spent},
             "errors": [{"node": node, "code": exc.code, "detail": exc.detail, "attempt": attempt}]}
 
 

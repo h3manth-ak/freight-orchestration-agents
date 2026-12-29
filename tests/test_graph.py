@@ -226,3 +226,12 @@ def test_malformed_resume_values_pause_again(decision):
     # LangGraph reads {} as "resume nothing", so only other values reach the node
     if decision != {}:
         assert out["errors"][-1]["code"] == "INVALID_DECISION"
+
+
+def test_rejected_input_is_not_retried(monkeypatch):
+    calls = []
+    real = nodes.call_tool
+    monkeypatch.setattr(nodes, "call_tool", lambda *a: calls.append(a[0]) or real(*a))
+    out = run(WITHIN_BUDGET.replace("destination: DE", "destination: ZZ"))
+    assert paused(out)["violations"][0]["code"] == "MCP_RETRIES_EXHAUSTED"
+    assert sorted(calls) == ["assess_customs", "find_routes"]
