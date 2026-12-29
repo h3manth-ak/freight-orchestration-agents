@@ -1,8 +1,9 @@
+import os
 import re
 
 import pytest
 
-from demo import main
+from demo import load_model_key, main
 from freight import mcp_server
 
 
@@ -22,3 +23,13 @@ def test_pause_survives_a_new_connection(tmp_path, capsys):
     assert "status: DISPATCHED" in capsys.readouterr().out
     with pytest.raises(SystemExit):
         main(["resume", "terminate"], database)
+
+
+def test_only_the_requested_key_is_loaded(tmp_path, monkeypatch):
+    env = tmp_path / ".env"
+    env.write_text("git_token=secret\nOPENAI_API_KEY='k'")
+    for name in ("git_token", "OPENAI_API_KEY"):
+        monkeypatch.setenv(name, "x")
+        monkeypatch.delenv(name)
+    load_model_key("OPENAI_API_KEY", str(env))
+    assert os.environ["OPENAI_API_KEY"] == "k" and "git_token" not in os.environ
