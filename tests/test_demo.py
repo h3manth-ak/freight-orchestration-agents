@@ -18,7 +18,7 @@ def isolate(tmp_path, monkeypatch):
 
 def test_pause_survives_a_new_connection(tmp_path, capsys):
     database = str(tmp_path / "c.sqlite")
-    main(["start"], database)
+    main(["start", "--offline"], database)
     quote = re.search(r'"quote_hash": "(\w+)"', capsys.readouterr().out).group(1)
     main(["resume", "approve_override", "stale"], database)
     assert "PAUSED" in capsys.readouterr().out
@@ -40,7 +40,7 @@ def test_only_the_requested_key_is_loaded(tmp_path, monkeypatch):
 
 def test_a_reroute_from_the_command_line_dispatches(tmp_path, capsys):
     database = str(tmp_path / "c.sqlite")
-    main(["start"], database)
+    main(["start", "--offline"], database)
     main(["resume", "reroute", "budget_usd=50000"], database)
     assert "status: DISPATCHED" in capsys.readouterr().out
 
@@ -57,7 +57,7 @@ def test_the_demo_never_resets_another_ledger(tmp_path, monkeypatch):
     other.mkdir(parents=True)
     (other / "booking.json").write_text("{}")
     monkeypatch.setenv("ARTIFACT_DIR", str(other.parent))
-    main(["start"], str(tmp_path / "c.sqlite"))
+    main(["start", "--offline"], str(tmp_path / "c.sqlite"))
     assert (other / "booking.json").exists()
 
 
@@ -75,8 +75,8 @@ def test_a_model_outage_can_be_retried_from_the_command_line(tmp_path, monkeypat
     main(["start", "--openai"], database)
     assert "EXTRACTION_FAILED" in capsys.readouterr().out
     with pytest.raises(SystemExit):
-        main(["resume", "retry_extraction"], database)
-    main(["resume", "retry_extraction", "--openai"], database)
+        main(["resume", "retry_extraction", "--offline"], database)
+    main(["resume", "retry_extraction"], database)
     assert "BUDGET_BREACHED" in capsys.readouterr().out
 
 
@@ -86,3 +86,22 @@ def test_a_mode_restriction_can_be_lifted():
     assert "allowed_modes" not in demo.decision_from(["reroute", "budget_usd=5"])
     with pytest.raises(SystemExit):
         demo.decision_from(["reroute", "mode=any", "mode=sea"])
+
+
+def test_a_model_reads_the_request_by_default(tmp_path, monkeypatch, capsys):
+    seen = []
+
+    def extract(text):
+        seen.append(text)
+        return rule_extractor(demo.REQUEST)
+
+    monkeypatch.setitem(demo.MODELS, "--openai", (lambda: extract, "UNUSED_KEY"))
+    main(["start"], str(tmp_path / "c.sqlite"))
+    assert seen == [demo.FREE_REQUEST] and "PAUSED" in capsys.readouterr().out
+
+
+def test_a_missing_key_says_how_to_run_offline(tmp_path, monkeypatch):
+    monkeypatch.setattr(demo, "load_model_key", lambda wanted: None)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    with pytest.raises(SystemExit, match="--offline"):
+        main(["start"], str(tmp_path / "c.sqlite"))
