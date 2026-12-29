@@ -4,6 +4,9 @@
   python demo.py start --openai        # free-form text read by OpenAI (billed)
   python demo.py start --claude        # free-form text read by Claude (billed)
   python demo.py resume approve_override <quote_hash shown at the pause>
+  python demo.py resume reroute budget_usd=50000      # also deadline_days=, mode=sea
+  python demo.py resume retry_extraction --openai      # after a model outage (or --claude)
+  python demo.py resume clear_match <clear_token> "<reason>"
   python demo.py resume terminate
 Run the two commands separately: state survives in checkpoints.sqlite.
 """
@@ -11,6 +14,7 @@ import json
 import os
 import shutil
 import sys
+from pathlib import Path
 
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
@@ -28,6 +32,8 @@ FREE_REQUEST = (
     "batteries (UN3480) from the US to Rhine Coatings in Germany. The cargo is worth "
     "$100,000, our freight budget is $45,000 and it has to arrive within 30 days.")
 CONFIG = {"configurable": {"thread_id": "demo-1"}}
+HERE = Path(__file__).resolve().parent
+DEMO_DIR = HERE / ".artifacts" / "demo"   # the only ledger the demo may reset
 
 
 # flag -> (extractor factory, the one variable it may read from .env)
@@ -35,7 +41,7 @@ MODELS = {"--openai": (openai_extractor, "OPENAI_API_KEY"),
           "--claude": (claude_extractor, "ANTHROPIC_API_KEY")}
 
 
-def load_model_key(wanted: str, path: str = ".env") -> None:
+def load_model_key(wanted: str, path: str = str(HERE / ".env")) -> None:
     """Take that one variable, and nothing else, from .env if it is not already set."""
     if wanted in os.environ or not os.path.exists(path):
         return
@@ -46,33 +52,60 @@ def load_model_key(wanted: str, path: str = ".env") -> None:
                 os.environ[name] = value.strip("\"'")
 
 
-def main(argv: list[str], database: str = "checkpoints.sqlite") -> None:
+def decision_from(argv: list[str]) -> dict:
+    """The arguments after `resume`, as the decision the graph expects."""
+    action, rest = (argv[0], argv[1:]) if argv else ("", [])
+    decision = {"action": action, "reviewer": "ops-manager"}
+    if action in ("terminate", "retry_extraction") and not rest:
+        return decision
+    if action == "approve_override" and len(rest) == 1:
+        return {**decision, "quote_hash": rest[0]}   # what the operator saw
+    if action == "clear_match" and len(rest) == 2:
+        return {**decision, "clear_token": rest[0], "reason": rest[1]}
+    if action == "reroute" and rest:
+        updates, modes = {}, []
+        for item in rest:
+            name, _, value = item.partition("=")
+            if name == "mode" and value:
+                modes.append(value)
+            elif name in ("budget_usd", "deadline_days") and value.isdecimal():
+                updates[name] = int(value)
+            else:
+                sys.exit(__doc__)
+        return {**decision, "updates": updates,
+                **({"allowed_modes": modes} if modes else {})}
+    sys.exit(__doc__)
+
+
+def main(argv: list[str], database: str = str(HERE / "checkpoints.sqlite")) -> None:
     # the demo keeps its own mock ledger, so resetting it touches nothing else
-    os.environ.setdefault("ARTIFACT_DIR", ".artifacts/demo")
-    live = len(argv) == 2 and argv[0] == "start" and argv[1] in MODELS
+    os.environ["ARTIFACT_DIR"] = str(DEMO_DIR)
+    model = argv[-1] if argv and argv[-1] in MODELS else None
+    if model:
+        argv = argv[:-1]
+    # only `start` and a retried extraction read text, so only they take a model
+    if model and argv not in (["start"], ["resume", "retry_extraction"]):
+        sys.exit(__doc__)
+    if argv == ["resume", "retry_extraction"] and not model:
+        sys.exit(__doc__)   # the offline parser cannot read what a model was given
     extract = rule_extractor
-    if live:
-        factory, key = MODELS[argv[1]]
+    if model:
+        factory, key = MODELS[model]
         load_model_key(key)
         extract = factory()
     with SqliteSaver.from_conn_string(database) as saver:
         graph = build_graph(saver, extract)
-        if argv == ["start"] or live:
+        if argv == ["start"]:
             saver.delete_thread("demo-1")
             # mock bookings use up credit, so each demo starts with an empty ledger
             shutil.rmtree(artifacts.root() / "dispatch", ignore_errors=True)
             mcp_server.FAULTS["find_routes"] = 1          # show one schema retry
-            out = graph.invoke({"raw_request": FREE_REQUEST if live else REQUEST}, CONFIG)
-        elif argv[:1] == ["resume"] and (
-                argv[1:] == ["terminate"]
-                or (len(argv) == 3 and argv[1] == "approve_override")):
-            snapshot = graph.get_state(CONFIG)
-            if not snapshot.interrupts:
+            out = graph.invoke({"raw_request": FREE_REQUEST if model else REQUEST}, CONFIG)
+        elif argv[:1] == ["resume"]:
+            decision = decision_from(argv[1:])
+            if not graph.get_state(CONFIG).interrupts:
                 sys.exit("nothing is waiting for a decision; run: python demo.py start")
-            out = graph.invoke(Command(resume={
-                "action": argv[1], "reviewer": "ops-manager",
-                # what the operator saw, not whatever is current
-                "quote_hash": argv[2] if len(argv) == 3 else None}), CONFIG)
+            out = graph.invoke(Command(resume=decision), CONFIG)
         else:
             sys.exit(__doc__)
         for message in out["messages"]:

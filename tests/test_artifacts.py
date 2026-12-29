@@ -25,3 +25,8 @@ def test_tampering_is_detected():
 def test_malformed_refs_are_refused(ref):
     with pytest.raises(ValueError):
         artifacts.get(ref)
+
+
+def test_default_directory_does_not_depend_on_the_working_directory():
+    assert artifacts.DEFAULT_DIR.is_absolute()
+    assert (artifacts.DEFAULT_DIR.parent / "freight").is_dir()

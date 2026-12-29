@@ -27,4 +27,5 @@ def after_human(state: AgentState) -> str:
     if not decision:
         return "human"                   # refused input: ask again
     return {"terminate": "end", "approve_override": "dispatch",
-            "reroute": "sanctions"}[decision["action"]]
+            "reroute": "sanctions", "clear_match": "sanctions",
+            "retry_extraction": "router"}[decision["action"]]

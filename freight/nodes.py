@@ -3,9 +3,11 @@ import hashlib
 import json
 import os
 import re
+import sqlite3
 import tempfile
 import unicodedata
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 
 from langchain_core.messages import AIMessage
@@ -19,10 +21,13 @@ from .state import MAX_REROUTES, MAX_RETRIES, RESET, AgentState, Shipment
 
 MAX_REQUEST = 4000   # characters; longer input is refused before any model sees it
 # UN3480, U.N. 3480, UNNo3480, "UN numbers 3480, 3090", with any dash or bracket
-_SEP = r"[\s#:().\[\]\-\u2010-\u2015\u2212]*"
+_SEP = r"[\s#:=().\[\]\-\u2010-\u2015\u2212]*"
+# a listed number is not a UN number if it is plainly a weight, a price or a duration
+_FIGURE = (r"(?!\.[0-9])(?!\s*(?:kg|kgs|kilos?|kilograms?|t|tonnes?|tons?|lbs?|pounds?|usd|"
+           r"eur|dollars?|euros?|days?|weeks?)\b)")
 UN_NUMBER = re.compile(
-    rf"\bU\.?\s*N\.?{_SEP}(?:(?:numbers?|num|nos?|nr)(?![a-z]){_SEP})?"
-    r"([0-9]{4}(?:\s*(?:[,/&+;]|and\b|or\b)\s*(?:UN\s*)?[0-9]{4})*)\b", re.IGNORECASE)
+    rf"\bU\.?\s*N\.?{_SEP}(?:(?:numbers?|num|nos?|nr|code)(?![a-z]){_SEP}(?:(?:is|are)\b{_SEP})?)?"
+    r"([0-9]{4}(?:\s*(?:[,;]\s*(?:and\b|or\b|&)?|[/&+]|and\b|or\b)\s*(?:UN\s*[0-9]{4}|[0-9]{4}\b" + _FIGURE + r"))*)\b", re.IGNORECASE)
 
 
 # Mock corporate credit ledger: customer -> available credit (USD).
@@ -39,6 +44,7 @@ def fresh_request() -> dict:
     return {"request_id": uuid.uuid4().hex, "screening": None, "logistics": None, "compliance": None, "status": None,
             "dispatch_id": None, "total_cost_usd": None, "quote_hash": None,
             "human_decision": None, "reroute_count": 0, "allowed_modes": [],
+            "cleared_parties": [], "decisions": [],
             "hazmat_required": False,
             "route": None, "retry_counts": {RESET: 1}}
 
@@ -57,6 +63,18 @@ def available_credit(customer_id: str) -> int:
         if record["shipment"].get("customer_id") == customer_id:
             booked += record["total_usd"]
     return CREDIT.get(customer_id, 0) - booked
+
+
+@contextmanager
+def booking_lock():
+    """One booking at a time, across processes; released even if the process dies."""
+    database = sqlite3.connect(artifacts.root() / "booking.lock", timeout=30,
+                               isolation_level=None)
+    try:
+        database.execute("BEGIN IMMEDIATE")
+        yield
+    finally:
+        database.close()
 
 
 def un_numbers(text: str) -> list[str]:
@@ -80,7 +98,8 @@ def failure(node: str, exc: ToolFailure, state: AgentState) -> dict:
     # the tool rejected the input itself: asking again cannot help
     spent = MAX_RETRIES - attempt + 1 if exc.code == "MCP_TOOL_ERROR" else 1
     return {"retry_counts": {node: spent},
-            "errors": [{"node": node, "code": exc.code, "detail": exc.detail, "attempt": attempt}]}
+            "errors": [{"node": node, "code": exc.code, "detail": exc.detail, "attempt": attempt,
+                        "request_id": state.get("request_id")}]}
 
 
 # ---- Node 1 ----------------------------------------------------------------
@@ -92,7 +111,7 @@ def make_router(extract: Extractor):
                 "violations": [violation(code, detail)],
                 "messages": say(f"Cannot parse request: {detail[:200]}")}
 
-    def input_router(state: AgentState) -> dict:
+    def read(state: AgentState) -> dict:
         text = state.get("raw_request") or ""
         if not isinstance(text, str):
             return reject("INVALID_REQUEST", "request is not text", "")
@@ -118,6 +137,13 @@ def make_router(extract: Extractor):
         return {**fresh_request(), "declared_un": declared, "shipment": shipment.model_dump(), "raw_request": "", "violations": [],
                 "messages": say(f"Parsed {shipment.origin}->{shipment.destination}")}
 
+    def input_router(state: AgentState) -> dict:
+        out = read(state)
+        # a retry is the same request: keep its decision history, whatever the result
+        if (state.get("human_decision") or {}).get("action") == "retry_extraction":
+            out["decisions"] = state.get("decisions") or []
+        return out
+
     return input_router
 
 
@@ -133,14 +159,19 @@ def sanctions_agent(state: AgentState) -> dict:
             break
         except ToolFailure as exc:
             errors.append({"node": "sanctions", "code": exc.code,
-                           "detail": exc.detail, "attempt": attempt})
+                           "detail": exc.detail, "attempt": attempt,
+                           "request_id": state.get("request_id")})
     else:
         return {"errors": errors, "screening": {"status": "UNKNOWN"},
                 "violations": [violation("SCREENING_UNAVAILABLE", "sanctions tool failed")]}
 
-    verdicts = {h.verdict for h in result.results}
+    # a reviewer may have cleared a possible match; a denial can never be cleared
+    cleared = state.get("cleared_parties") or []
+    open_hits = [h for h in result.results
+                 if h.verdict == "DENIED" or h.verdict == "REVIEW" and h.name not in cleared]
+    verdicts = {h.verdict for h in open_hits}
     status = "DENIED" if "DENIED" in verdicts else "REVIEW" if "REVIEW" in verdicts else "CLEAR"
-    hits = [h.name for h in result.results if h.verdict != "CLEAR"]
+    hits = [h.name for h in open_hits]
     update: dict = {"errors": errors, "violations": [],   # replaces any earlier finding
                     "screening": {"status": status, "hits": hits, "ref": ref},
                     "messages": say(f"Sanctions screening: {status}")}
@@ -238,6 +269,12 @@ def financial_auditor(state: AgentState) -> dict:
 
 
 # ---- Node 5 ----------------------------------------------------------------
+def clear_token(state: AgentState) -> str:
+    """Ties a clearance to this request as well as to the screening result."""
+    seen = [state.get("request_id"), (state.get("screening") or {}).get("ref")]
+    return hashlib.sha256(json.dumps(seen).encode()).hexdigest()[:16]
+
+
 def screening_outage(state: AgentState) -> bool:
     codes = {v["code"] for v in state.get("violations") or []}
     return codes == {"SCREENING_UNAVAILABLE"}
@@ -251,6 +288,10 @@ def allowed_actions(state: AgentState) -> list[str]:
         actions.append("reroute")
     if violations and all(v["waivable"] for v in violations):
         actions.append("approve_override")
+    if {v["code"] for v in violations} == {"EXTRACTION_FAILED"}:
+        actions.append("retry_extraction")   # the model may only have been unavailable
+    if {v["code"] for v in violations} == {"SANCTIONS_REVIEW"}:
+        actions.append("clear_match")
     return actions
 
 
@@ -262,8 +303,14 @@ def refused(code: str, detail: str) -> dict:
 
 def recorded(decision: dict) -> dict:
     """Keep only the fields we act on, at a bounded size."""
-    return {k: str(decision[k])[:200] for k in ("action", "reviewer", "quote_hash")
+    return {k: str(decision[k])[:200]
+            for k in ("action", "reviewer", "reason", "quote_hash", "clear_token")
             if decision.get(k) is not None}
+
+
+def history(state: AgentState, decision: dict, **details) -> list:
+    """Accepted decisions for this request, newest last."""
+    return [*(state.get("decisions") or []), {**recorded(decision), **details}][-10:]
 
 
 def replan(state: AgentState, decision: dict) -> dict:
@@ -289,7 +336,13 @@ def replan(state: AgentState, decision: dict) -> dict:
         return refused("HAZMAT_UNRESOLVED", f"request mentions {declared}")
     if state.get("hazmat_required") and not shipment.hazmat_un_number:
         return refused("HAZMAT_UNRESOLVED", "a UN number is required for this cargo")
+    before = {**(current or {}), "allowed_modes": state.get("allowed_modes") or []}
+    after = {**shipment.model_dump(), "allowed_modes": modes}
+    changes = {k: [before.get(k), after[k]] for k in [*updates, "allowed_modes"]
+               if before.get(k) != after.get(k)}
     return {**fresh_request(), "request_id": state.get("request_id"),
+            "cleared_parties": state.get("cleared_parties") or [],
+            "decisions": history(state, decision, changes=changes),
             "human_decision": recorded(decision), "shipment": shipment.model_dump(),
             "raw_request": "", "violations": [], "allowed_modes": modes,
             "reroute_count": (state.get("reroute_count") or 0)
@@ -297,10 +350,26 @@ def replan(state: AgentState, decision: dict) -> dict:
 
 
 def human_override(state: AgentState) -> dict:
+    out = review(state)
+    for error in out.get("errors", []):
+        error["request_id"] = state.get("request_id")
+    return out
+
+
+def recent_errors(state: AgentState) -> list:
+    """Why this request failed, or why the last decision was refused."""
+    mine = [e for e in state.get("errors") or []
+            if e.get("request_id") == state.get("request_id")]
+    return [{k: e[k] for k in ("node", "code", "detail")} for e in mine[-3:]]
+
+
+def review(state: AgentState) -> dict:
     # This node re-runs from the top on resume: no side effects before interrupt().
     actions = allowed_actions(state)
     decision = interrupt({
         "violations": state.get("violations") or [], "allowed_actions": actions,
+        "recent_errors": recent_errors(state),
+        "clear_token": clear_token(state) if "clear_match" in actions else None,
         "shipment": state.get("shipment"), "raw_request": state.get("raw_request"),
         "projected_usd": state.get("total_cost_usd"), "quote_hash": state.get("quote_hash"),
         "provenance": {k: (state.get(k) or {}).get("ref")
@@ -314,9 +383,23 @@ def human_override(state: AgentState) -> dict:
     if action == "approve_override":
         if decision.get("quote_hash") != state.get("quote_hash"):
             return refused("STALE_APPROVAL", "approval does not match the current quote")
-        return {"human_decision": recorded(decision)}
+        return {"human_decision": recorded(decision), "decisions": history(state, decision)}
     if action == "terminate":
-        return {"human_decision": recorded(decision), "status": "TERMINATED"}
+        return {"human_decision": recorded(decision), "status": "TERMINATED",
+                "decisions": history(state, decision)}
+    if action == "retry_extraction":   # the request text is still in state
+        return {"human_decision": recorded(decision), "decisions": history(state, decision)}
+    if action == "clear_match":
+        screening = state.get("screening") or {}
+        reason = decision.get("reason")
+        if decision.get("clear_token") != clear_token(state):
+            return refused("STALE_APPROVAL", "clear_token does not match the current result")
+        if not isinstance(reason, str) or not reason.strip():
+            return refused("INVALID_DECISION", "clearing a match needs a reason")
+        hits = screening.get("hits") or []
+        return {"human_decision": recorded(decision), "violations": [],
+                "cleared_parties": [*(state.get("cleared_parties") or []), *hits],
+                "decisions": history(state, decision, cleared=hits)}
     return replan(state, decision)
 
 
@@ -342,20 +425,28 @@ def dispatch(state: AgentState) -> dict:
         if status != "CLEAR":
             return {**check, "human_decision": None, "route": "interrupt_for_human_override"}
         screening_ref = check["screening"]["ref"]
-    # other orders may have used the credit since this one was quoted
-    credit = available_credit(state["shipment"].get("customer_id"))
-    if state["total_cost_usd"] > credit:
-        return {"human_decision": None, "route": "interrupt_for_human_override",
-                "violations": [violation("CREDIT_EXCEEDED", f"only ${credit:,} left")]}
-    # Write fully, then publish with link(): atomic, and it never overwrites.
-    handle, temp = tempfile.mkstemp(dir=record_path.parent, suffix=".tmp")
-    try:
-        with os.fdopen(handle, "w") as record:
-            json.dump({"shipment": state["shipment"], "total_usd": state["total_cost_usd"],
-                       "approval": decision or None, "screening_ref": screening_ref}, record)
-        os.link(temp, record_path)
-    except FileExistsError:
-        pass   # a replay of this step
-    finally:
-        os.unlink(temp)
-    return booked
+    with booking_lock():   # the credit check and the booking are one step
+        # other orders may have used the credit since this one was quoted
+        if record_path.exists():   # booked while we waited for the lock
+            return booked
+        credit = available_credit(state["shipment"].get("customer_id"))
+        if state["total_cost_usd"] > credit:
+            return {"human_decision": None, "route": "interrupt_for_human_override",
+                    "violations": [violation("CREDIT_EXCEEDED", f"only ${credit:,} left")]}
+        # Write fully, then publish with link(): atomic, and it never overwrites.
+        handle, temp = tempfile.mkstemp(dir=record_path.parent, suffix=".tmp")
+        try:
+            with os.fdopen(handle, "w") as record:
+                customs = state.get("compliance") or {}
+                json.dump({"shipment": state["shipment"], "total_usd": state["total_cost_usd"],
+                           "lane": (state.get("logistics") or {}).get("lane"),
+                           **{k: customs.get(k) for k in
+                              ("duty_usd", "hazmat_surcharge_usd", "documents")},
+                           "approval": decision or None, "screening_ref": screening_ref,
+                           "decisions": state.get("decisions") or []}, record)
+            os.link(temp, record_path)
+        except FileExistsError:
+            pass   # a replay of this step
+        finally:
+            os.unlink(temp)
+        return booked

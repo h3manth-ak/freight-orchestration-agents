@@ -25,6 +25,14 @@ fake HTTP transport. Every other node is deterministic. Extracted figures (budge
 weight, countries) are only checked for format; UN numbers are the one value cross-checked
 against the text.
 
+**Why the other agents are not model-driven.** Each is an agent in the graph sense: it owns
+one responsibility, its own tool and its own slice of state, and runs independently (3A and
+3B in parallel). Their decisions are screening verdicts, money and limits, where the same
+input must give the same answer and an auditor must be able to say why. A model there would
+add cost, latency and an injection surface without improving the decision. Natural next
+uses for a model, always with code keeping the final say: explaining a violation to the
+reviewer, or ranking lanes when the trade-off is not numeric.
+
 ## 2. Graph topology
 
 ```mermaid
@@ -43,11 +51,12 @@ flowchart TD
     AU -->|trigger_mcp_schema_retry| F
     AU -->|interrupt_for_human_override| H
     H -->|approve_override| D
-    H -->|reroute| G
+    H -->|reroute or clear_match| G
+    H -->|retry_extraction| R
     H -->|terminate| X([END])
     H -->|refused input| H
     D -->|booked or denied| Y([END])
-    D -->|final screening not clear| H
+    D -->|final screening or credit check fails| H
 ```
 
 Wiring: [`graph.py`](../freight/graph.py). Edges: [`routing.py`](../freight/routing.py).
@@ -71,6 +80,7 @@ class AgentState(TypedDict, total=False):
     messages: Annotated[list[AnyMessage], bounded_messages]
     raw_request: str
     declared_un: list[str]
+    hazmat_required: bool
     request_id: str
     shipment: dict | None
     screening: dict | None
@@ -85,6 +95,8 @@ class AgentState(TypedDict, total=False):
     reroute_count: int
     allowed_modes: list[str]
     human_decision: dict | None
+    decisions: list[dict]
+    cleared_parties: list[str]
     status: str
     dispatch_id: str | None
 ```
@@ -156,8 +168,10 @@ different process can resume.
 |---|---|---|---|
 | `BUDGET_BREACHED`, `DEADLINE_MISSED` | yes | yes | yes |
 | `CREDIT_EXCEEDED`, `NO_VALID_LANE`, `MCP_RETRIES_EXHAUSTED` | no | yes | yes |
-| `SANCTIONS_REVIEW`, `SCREENING_UNAVAILABLE` | no | yes | yes |
-| `INVALID_REQUEST`, `INCOMPLETE_REQUEST`, `EXTRACTION_FAILED`, `HAZMAT_UNRESOLVED` | no | yes | yes |
+| `SANCTIONS_REVIEW` (also `clear_match`) | no | yes | yes |
+| `SCREENING_UNAVAILABLE` | no | yes | yes |
+| `INVALID_REQUEST`, `INCOMPLETE_REQUEST`, `HAZMAT_UNRESOLVED` | no | yes | yes |
+| `EXTRACTION_FAILED` (also `retry_extraction`) | no | yes | yes |
 
 `reroute` is offered only while fewer than 2 have been used, except after a screening
 outage. `approve_override` needs
@@ -168,6 +182,11 @@ A party **screened** as denied ends the run. A request rejected by Node 1 reache
 before any screening, so its raw text may name a denied party; a reroute screens it.
 
 - An approval must carry the current `quote_hash`, which is unique to the request.
+- `clear_match` dismisses a *possible* match for this request only. It needs a reason and
+  the `clear_token` shown at the pause, which is tied to this request and its screening. A denial cannot be cleared.
+- The pause lists the recent failures for this request and why a decision was refused.
+- Accepted decisions, including old and new values from a reroute, are kept in `decisions`
+  and written into the booking.
 - On a parsed shipment a reroute may change only budget, deadline and transport modes.
   It is screened again and re-quoted.
 - A UN number in the request (`UN1234`, `U.N. 1234`, `UN No 1234`, `UN numbers 1234, 5678`
@@ -175,8 +194,10 @@ before any screening, so its raw text may name a denied party; a reroute screens
 - A screening outage can be retried with `reroute` without using up the reroute limit.
 - An override is screened once more before booking.
 - The node has no side effects before `interrupt()`, because it re-runs on resume.
-- A booking consumes mock credit, which is checked again at dispatch.
-- The booking record names the screening it relied on.
+- A booking consumes mock credit. The check and the booking happen under one lock, so
+  concurrent orders on one machine cannot overdraw it.
+- The booking record holds the lane, duties, documents, decisions and the screening it
+  relied on.
 - The booking record is written to a temporary file and hard-linked into place. Replaying
   the dispatch step for the same request and quote does not book twice, and a failed write
   is not a booking. The file is not flushed to disk explicitly (power loss is not covered).
@@ -199,8 +220,8 @@ Measured on the demo request at the human pause: about 2,100 characters of state
 106,000 characters of raw replies. [`test_memory.py`](../tests/test_memory.py) enforces
 under 6,000 and over 80,000.
 
-**Not solved by this:** `declared_un` and `human_decision` are not size-capped, earlier
-checkpoints still hold the original request, and artifacts are never deleted. Production needs a retention policy for both.
+**Not solved by this:** earlier checkpoints still hold the original request, and artifacts
+are never deleted. Production needs a retention policy for both.
 
 ## 7. MCP integration
 
@@ -235,11 +256,15 @@ the client connects to it in memory; `mcp_client.TARGET` can be a URL or stdio p
 - Hazmat is detected from written UN numbers only. A description without a number is
   missed, and text such as "UN 2030" is wrongly read as one (which stops for a human).
 - One UN number per shipment. A request with two can only be terminated.
+- A figure after a UN number is skipped only when it carries a weight, money or time unit.
+  Other bare four-digit numbers in a list are treated as UN numbers.
+- Dangerous goods handling is minimal: a surcharge, a lane flag and a declaration check.
+  There are no hazard classes, packing groups, segregation or per-mode rules.
 - A reviewer completing a rejected request is trusted to enter the right parties.
 
 **Money and booking**
-- Credit is consumed at booking but not reserved atomically, so concurrent orders can
-  together exceed it.
+- Credit is checked at booking, not reserved at quoting. The lock covers one machine; a
+  shared database would need a transaction.
 - Resubmitting the same order is a new request and books again.
 - Quotes do not expire, and rates are not refreshed before an approved override.
 
@@ -247,9 +272,11 @@ the client connects to it in memory; `mcp_client.TARGET` can be a URL or stdio p
 - Screening covers party names only (the customer by its ID); no country or goods
   embargo checks. Matching is exact after normalisation.
 - Lane acceptance of dangerous goods is taken from the routing tool.
-- `reviewer` is free text. There are no approval authority levels.
+- `reviewer` is free text. There are no approval authority levels, so anyone who can
+  resume a run can approve an override or clear a possible match.
 - `reroute` and `terminate` are not tied to a particular quote.
-- The audit trail is partial: a later decision replaces the earlier one in state.
+- The audit trail covers accepted decisions for bookings; a terminated order's trail
+  exists only in its checkpoints.
 - The customer account is whatever the request text claims; it is not authenticated. An
   unrecognised spelling of a name gets no credit and can only be terminated. In production
   it would come from the signed-in caller, not from the text.

@@ -6,6 +6,7 @@ from langgraph.types import Command
 
 from freight import mcp_server, nodes
 from freight.graph import build_graph
+from freight.parser import rule_extractor
 
 REQUEST = ("customer_id: ACME; shipper: Northwind; consignee: Rhine; origin: US; "
            "destination: DE; cargo: batteries; weight_kg: 12000; cargo_value_usd: 100000; "
@@ -249,3 +250,44 @@ def test_an_outage_at_dispatch_does_not_strand_the_order():
     out = resume(graph, config, action="approve_override",
                  quote_hash=paused(out)["quote_hash"])
     assert out["status"] == "DISPATCHED" and out["reroute_count"] == 2
+
+
+def test_a_cleared_match_carries_on_to_dispatch():
+    graph = build_graph(InMemorySaver())
+    config = {"configurable": {"thread_id": "clear"}}
+    text = REQUEST.replace("consignee: Rhine;", "consignee: Orion Global Holdings;").replace("45000", "60000")
+    out = graph.invoke({"raw_request": text}, config)
+    pause = out["__interrupt__"][0].value
+    assert "clear_match" in pause["allowed_actions"]
+    out = graph.invoke(Command(resume={
+        "action": "clear_match", "reviewer": "a", "reason": "different company",
+        "clear_token": pause["clear_token"]}), config)
+    assert out["status"] == "DISPATCHED"
+
+
+def test_the_pause_says_why_a_decision_was_refused():
+    graph = build_graph(InMemorySaver())
+    config = {"configurable": {"thread_id": "why"}}
+    graph.invoke({"raw_request": REQUEST}, config)
+    out = graph.invoke(Command(resume={"action": "approve_override", "reviewer": "a",
+                                       "quote_hash": "old"}), config)
+    assert out["__interrupt__"][0].value["recent_errors"][-1]["code"] == "STALE_APPROVAL"
+
+
+def test_extraction_can_be_retried_after_an_outage():
+    calls = []
+
+    def flaky(text):
+        calls.append(text)
+        if len(calls) < 3:
+            raise RuntimeError("model unavailable")
+        return rule_extractor(text)
+
+    graph = build_graph(InMemorySaver(), flaky)
+    config = {"configurable": {"thread_id": "retry"}}
+    out = graph.invoke({"raw_request": REQUEST}, config)
+    assert "retry_extraction" in out["__interrupt__"][0].value["allowed_actions"]
+    out = graph.invoke(Command(resume={"action": "retry_extraction", "reviewer": "a"}), config)
+    out = graph.invoke(Command(resume={"action": "retry_extraction", "reviewer": "b"}), config)
+    assert calls == [REQUEST] * 3 and out["shipment"]["budget_usd"] == 45000
+    assert [d["reviewer"] for d in out["decisions"]] == ["a", "b"]
