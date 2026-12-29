@@ -5,6 +5,7 @@ import os
 import re
 import tempfile
 import uuid
+from pathlib import Path
 
 from langchain_core.messages import AIMessage
 from langgraph.types import interrupt
@@ -36,6 +37,22 @@ def fresh_request() -> dict:
             "dispatch_id": None, "total_cost_usd": None, "quote_hash": None,
             "human_decision": None, "reroute_count": 0, "allowed_modes": [],
             "route": None, "retry_counts": {RESET: 1}}
+
+
+def ledger() -> Path:
+    path = artifacts.root() / "dispatch"
+    path.mkdir(exist_ok=True)
+    return path
+
+
+def available_credit(customer_id: str) -> int:
+    """Limit minus what is already booked. Unknown customer: no credit."""
+    booked = 0
+    for path in ledger().glob("*.json"):
+        record = json.loads(path.read_text())
+        if record["shipment"].get("customer_id") == customer_id:
+            booked += record["total_usd"]
+    return CREDIT.get(customer_id, 0) - booked
 
 
 def un_numbers(text: str) -> list[str]:
@@ -189,7 +206,7 @@ def financial_auditor(state: AgentState) -> dict:
         violations.append(violation("NO_VALID_LANE", "no lane matches the constraints"))
     else:
         total = lane["cost_usd"] + customs["duty_usd"] + customs["hazmat_surcharge_usd"]
-        credit = CREDIT.get(s["customer_id"], 0)   # unknown customer: no credit
+        credit = available_credit(s["customer_id"])
         if total > credit:
             violations.append(violation("CREDIT_EXCEEDED", f"${total:,} > credit ${credit:,}"))
         if total > s["budget_usd"]:
@@ -281,25 +298,34 @@ def dispatch(state: AgentState) -> dict:
                 and decision.get("quote_hash") == state.get("quote_hash"))
     if not state.get("quote_hash") or not (state.get("route") == "dispatch_approved" or approved):
         raise RuntimeError("refusing to dispatch without an approved quote")
+    dispatch_id = "DSP-" + state["quote_hash"]
+    booked = {"status": "DISPATCHED", "dispatch_id": dispatch_id,
+              "messages": say(f"Dispatched {dispatch_id}")}
+    record_path = ledger() / f"{dispatch_id}.json"
+    if record_path.exists():   # a replay: the booking already happened
+        return booked
+    screening_ref = (state.get("screening") or {}).get("ref")
     if approved:
         # the pause may have lasted days: watchlists can change in the meantime
         check = sanctions_agent(state)
         status = check["screening"]["status"]
         if status != "CLEAR":
             return {**check, "human_decision": None, "route": "interrupt_for_human_override"}
-    dispatch_id = "DSP-" + state["quote_hash"]
-    ledger = artifacts.root() / "dispatch"
-    ledger.mkdir(exist_ok=True)
+        screening_ref = check["screening"]["ref"]
+    # other orders may have used the credit since this one was quoted
+    credit = available_credit(state["shipment"].get("customer_id"))
+    if state["total_cost_usd"] > credit:
+        return {"human_decision": None, "route": "interrupt_for_human_override",
+                "violations": [violation("CREDIT_EXCEEDED", f"only ${credit:,} left")]}
     # Write fully, then publish with link(): atomic, and it never overwrites.
-    handle, temp = tempfile.mkstemp(dir=ledger, suffix=".tmp")
+    handle, temp = tempfile.mkstemp(dir=record_path.parent, suffix=".tmp")
     try:
         with os.fdopen(handle, "w") as record:
             json.dump({"shipment": state["shipment"], "total_usd": state["total_cost_usd"],
-                       "approval": decision or None}, record)
-        os.link(temp, ledger / f"{dispatch_id}.json")
+                       "approval": decision or None, "screening_ref": screening_ref}, record)
+        os.link(temp, record_path)
     except FileExistsError:
         pass   # a replay of this step
     finally:
         os.unlink(temp)
-    return {"status": "DISPATCHED", "dispatch_id": dispatch_id,
-            "messages": say(f"Dispatched {dispatch_id}")}
+    return booked

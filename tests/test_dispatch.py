@@ -3,7 +3,8 @@ import pytest
 from freight import artifacts, nodes
 from freight.nodes import dispatch
 
-STATE = {"quote_hash": "q1", "route": "dispatch_approved", "shipment": {}, "total_cost_usd": 5}
+STATE = {"quote_hash": "q1", "route": "dispatch_approved", "total_cost_usd": 5,
+         "shipment": {"customer_id": "ACME"}, "screening": {"ref": "sha256:s"}}
 
 
 @pytest.fixture(autouse=True)
@@ -38,3 +39,25 @@ def test_an_interrupted_write_is_not_a_booking(monkeypatch):
         dispatch(STATE)
     assert not list((artifacts.root() / "dispatch").iterdir())
     monkeypatch.undo()
+
+
+def test_bookings_use_up_credit():
+    dispatch({**STATE, "total_cost_usd": 60_000})
+    assert nodes.available_credit("ACME") == 40_000
+    held = dispatch({**STATE, "quote_hash": "q2", "total_cost_usd": 60_000})
+    assert held["violations"][0]["code"] == "CREDIT_EXCEEDED" and "status" not in held
+
+
+def test_record_names_the_screening_it_relied_on():
+    record = artifacts.root() / "dispatch" / f"{dispatch(STATE)['dispatch_id']}.json"
+    assert '"screening_ref": "sha256:s"' in record.read_text()
+
+
+def test_replaying_an_approved_booking_does_not_screen_again(monkeypatch):
+    approved = {**STATE, "route": "interrupt_for_human_override",
+                "human_decision": {"action": "approve_override", "quote_hash": "q1"}}
+    monkeypatch.setattr(nodes, "sanctions_agent",
+                        lambda state: {"screening": {"status": "CLEAR", "ref": "sha256:t"}})
+    first = dispatch(approved)
+    monkeypatch.setattr(nodes, "sanctions_agent", lambda state: pytest.fail("screened"))
+    assert dispatch(approved)["dispatch_id"] == first["dispatch_id"]
