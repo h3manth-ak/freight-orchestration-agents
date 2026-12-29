@@ -100,6 +100,7 @@ class AgentState(TypedDict, total=False):
     messages: Annotated[list[AnyMessage], bounded_messages]
     raw_request: str                  # cleared by Node 1 once parsed
     # Node 1
+    request_id: str                   # tells a repeat order from a replay
     shipment: dict | None             # Shipment.model_dump()
     # Node 2
     screening: dict | None            # {"status", "hits", "ref"}
@@ -110,7 +111,7 @@ class AgentState(TypedDict, total=False):
     violations: list[Violation]
     total_cost_usd: int | None
     quote_hash: str | None            # binds an approval to exact figures
-    route: Route
+    route: Route | None
     # control
     retry_counts: Annotated[dict[str, int], add_counts]
     errors: Annotated[list[ErrorRecord], bounded_errors]
