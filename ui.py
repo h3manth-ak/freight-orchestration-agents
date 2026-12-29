@@ -2,6 +2,9 @@
 
     streamlit run ui.py
 
+Type a shipment or a question, or keep the sample. A model reads free text when
+OPENAI_API_KEY is set; otherwise the offline parser is selected.
+
 It keeps its own checkpoints and mock ledger under .artifacts/ui.
 """
 import json
@@ -21,18 +24,26 @@ from langgraph.types import Command
 import demo
 from freight import artifacts, mcp_server
 from freight.graph import build_graph
-from freight.nodes import MODES, available_credit
+from freight.nodes import CREDIT, MODES, available_credit
 from freight.parser import rule_extractor
 
 UI_DIR = Path(os.environ.get("FREIGHT_UI_DIR") or demo.HERE / ".artifacts" / "ui")
-EXTRACTORS = {"Offline parser (no key)": None, "OpenAI (billed)": "--openai",
-              "Claude (billed)": "--claude"}
+OFFLINE = "Offline parser (no key)"
+EXTRACTORS = {"OpenAI (billed)": "--openai", "Claude (billed)": "--claude", OFFLINE: None}
 BASE = demo.REQUEST
 SAMPLES = {
     "Over budget, hazardous (pauses)": BASE,
     "Within budget (dispatches)": BASE.replace("45000", "50000"),
     "Denied party (blocked)": BASE.replace("Rhine Coatings", "Volkov Arms Trading"),
     "Possible match (review)": BASE.replace("Rhine Coatings", "Orion Global Holdings"),
+}
+FREE_SAMPLES = {
+    "Over budget, hazardous (pauses)": demo.FREE_REQUEST,
+    "Within budget (dispatches)": demo.FREE_REQUEST.replace("$45,000", "$50,000"),
+    "Denied party (blocked)": demo.FREE_REQUEST.replace("Rhine Coatings",
+                                                        "Volkov Arms Trading"),
+    "What can you do?": "What can you do?",
+    "Unrelated question": "Who is the president of America?",
 }
 NODES = {"router": "1. Input router", "sanctions": "2. Sanctions screening",
          "fanout": "Fan-out", "logistics_3a": "3A. Logistics",
@@ -126,7 +137,8 @@ def diagram(trace, paused):
 def decision_panel(pause, values, flag):
     st.warning("Paused for a human decision")
     for item in pause["violations"]:
-        st.write(f"**{item['code']}**: {item['detail']}")
+        detail = item["detail"].replace("$", "\\$")
+        st.write(f"**{item['code']}**: {detail}")
     for item in pause["recent_errors"]:
         st.error(f"{item['node']} {item['code']}: {item['detail']}")
     key = f"{st.session_state.thread}-{len(st.session_state.trace)}"
@@ -169,21 +181,26 @@ def main():
         st.session_state.setdefault(name, empty)
 
     with st.sidebar:
-        choice = st.selectbox("Who reads the request", list(EXTRACTORS))
+        demo.load_model_key("OPENAI_API_KEY")
+        first = "OpenAI (billed)" if os.environ.get("OPENAI_API_KEY") else OFFLINE
+        choice = st.selectbox("Who reads the request", list(EXTRACTORS),
+                              index=list(EXTRACTORS).index(first))
         flag = EXTRACTORS[choice]
         fault = st.checkbox("Break one routing reply (shows the retry)", True)
-        st.metric("ACME credit left", f"${available_credit('ACME'):,}")
+        for account in CREDIT:
+            st.metric(f"{account} credit left", f"${available_credit(account):,}")
         if st.button("Reset mock bookings"):
             shutil.rmtree(UI_DIR / "dispatch", ignore_errors=True)
             st.rerun()
 
     st.title("Cross-border freight orchestration")
-    if flag:
-        sample, text = "free text", demo.FREE_REQUEST
-    else:
-        sample = st.selectbox("Sample request", list(SAMPLES))
-        text = SAMPLES[sample]
-    request = st.text_area("Request", text, height=110, key=f"request-{choice}-{sample}")
+    samples = FREE_SAMPLES if flag else SAMPLES
+    sample = st.selectbox("Sample", list(samples))
+    request = st.text_area("Your request or question (edit freely)", samples[sample],
+                           height=110, key=f"request-{choice}-{sample}")
+    if not flag:
+        st.caption("The offline parser reads only `key: value;` text. Pick a model to type "
+                   "plain English or ask a question.")
     if st.button("Run request", type="primary"):
         st.session_state.update(thread=uuid.uuid4().hex, trace=[], logs=[], failure=None)
         run({"raw_request": request}, flag, fault)
@@ -197,12 +214,14 @@ def main():
     snapshot = build_graph(saver()).get_state(config())
     values = plain(snapshot.values)
     pause = snapshot.interrupts[0].value if snapshot.interrupts else None
+    if values.get("status") == "ANSWERED":
+        st.info(values["messages"][-1])
     st.graphviz_chart(diagram(st.session_state.trace, pause))
     if pause:
         decision_panel(pause, values, flag)
     elif values.get("status") == "DISPATCHED":
         st.success(f"Dispatched {values['dispatch_id']} for ${values['total_cost_usd']:,}")
-    elif values.get("status"):
+    elif values.get("status") not in (None, "ANSWERED"):
         st.error(values["status"])
 
     steps, state, tools, logs, booking = st.tabs(
