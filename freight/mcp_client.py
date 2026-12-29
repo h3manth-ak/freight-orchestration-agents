@@ -87,6 +87,48 @@ def _checked_call(tool: str, args: dict, schema: type[T]) -> tuple[T, str]:
         raise ToolFailure("MCP_SCHEMA_MISMATCH", f"{ref} invalid fields: {fields}") from exc
 
 
+async def _input_schemas() -> dict[str, dict]:
+    async with Client(TARGET, read_timeout_seconds=30) as client:
+        found, cursor = {}, None
+        while True:
+            page = await client.list_tools(cursor=cursor)
+            found.update({t.name: t.input_schema for t in page.tools})
+            cursor = page.next_cursor
+            if not cursor:
+                return found
+
+
+JSON_TYPES = {str: ("string",), int: ("integer", "number"), bool: ("boolean",),
+              list: ("array",), type(None): ("null",)}
+
+
+def check_contract(tool: str, args: dict) -> None:
+    """Fetch the tool's input schema again and confirm it still accepts our call.
+
+    Arguments are never renamed or dropped to fit a new schema: losing one, such as the
+    hazmat flag, would change the answer. A changed contract is for a human.
+    """
+    try:
+        schemas = asyncio.run(_input_schemas())
+    except Exception as exc:
+        raise ToolFailure("MCP_TRANSPORT", repr(exc)) from exc
+    if tool not in schemas:
+        raise ToolFailure("MCP_CONTRACT_CHANGED", f"{tool} is no longer offered")
+    known = schemas[tool].get("properties", {})
+    problems = [f"no longer accepts {name}" for name in args if name not in known]
+    problems += [f"now requires {name}" for name in schemas[tool].get("required", [])
+                 if name not in args]
+    for name, value in args.items():
+        spec = known.get(name, {})
+        types = [option.get("type") for option in spec.get("anyOf", [spec])]
+        if all(types) and not set(types) & set(JSON_TYPES.get(type(value), types)):
+            problems.append(f"changed the type of {name}")
+    if problems:
+        raise ToolFailure("MCP_CONTRACT_CHANGED", f"{tool} {'; '.join(problems)}")
+    log.info("%s schema rediscovered: our arguments still fit", tool,
+             extra={"mcp": {"tool": tool}})
+
+
 def call_tool(tool: str, args: dict, schema: type[T]) -> tuple[T, str]:
     """Return (validated projection, artifact ref), logging the call."""
     started = time.perf_counter()

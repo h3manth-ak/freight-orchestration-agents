@@ -1,7 +1,7 @@
 # Model selection for request extraction
 
 ## How complex is the task?
-One call per request: read a short text and fill thirteen fields and two flags. No tools, no
+One call per request: read a short text and fill thirteen fields and three flags. No tools, no
 multi-step reasoning, and code checks the result (`Shipment` validation, the UN number
 cross-check, sanctions screening, the auditor). This suits a small model, provided it
 does not invent values or lose parties.
@@ -27,6 +27,9 @@ One earlier `gpt-6-luna` run averaged 11.5 s with a logged request retry; a reru
 own averaged 1.5 s. Latency should be monitored.
 
 ## Limits of this result
+- The table predates the `multiple_shipments` flag and its two cases. With them,
+  `gpt-6-luna` passed 63/63 on 29 December 2026 (2.0 s, $0.20 per 1,000 requests); the
+  other two models were not re-run.
 - Earlier, looser versions of this set led to code fixes (UN number spacing, repeated
   parties, unnumbered hazards). The final scores are on a set that informed the code.
 - `cargo` is only checked for naming the goods.

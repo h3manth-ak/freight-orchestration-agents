@@ -11,6 +11,8 @@ MAX_ERRORS = 10     # rolling window of error history
 MAX_DETAIL = 200    # characters kept per error
 MAX_RETRIES = 3     # per MCP-backed node
 MAX_REROUTES = 2    # human-initiated replans per request
+MAX_OUTAGE_RETRIES = 3       # replans after a screening outage, counted separately
+MAX_EXTRACTION_RETRIES = 3   # re-reads after a model failure
 RESET = "__reset__"
 
 
@@ -114,10 +116,13 @@ class AgentState(TypedDict, total=False):
     total_cost_usd: int | None
     quote_hash: str | None            # binds an approval to exact figures
     route: Route | None
+    briefing: dict | None             # a model's advice to the reviewer, never acted on
     # control
     retry_counts: Annotated[dict[str, int], add_counts]
     errors: Annotated[list[ErrorRecord], bounded_errors]
     reroute_count: int
+    outage_retries: int
+    extraction_retries: int
     allowed_modes: list[str]
     # Node 5 / terminal
     human_decision: dict | None       # last accepted decision

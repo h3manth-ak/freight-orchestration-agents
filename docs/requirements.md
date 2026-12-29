@@ -25,7 +25,7 @@ guardrails.
 | NFR-1 | Screening fails closed |
 | NFR-2 | Every loop has an upper bound |
 | NFR-3 | Raw MCP payloads do not accumulate in graph state |
-| NFR-4 | Money and compliance decisions are deterministic and testable |
+| NFR-4 | Screening, limits and approvals are deterministic and testable; code verifies any model proposal |
 | NFR-5 | A replayed step cannot book a shipment twice |
 
 ## Deliverables

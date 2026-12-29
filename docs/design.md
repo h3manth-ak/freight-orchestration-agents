@@ -9,36 +9,49 @@ booking are **mocks with invented data**.
 A model may *interpret*; code *decides*. Screening verdicts, arithmetic, limits, routing
 and approvals are deterministic.
 
-Only Node 1 calls a model, through the `Extractor` seam in
-[`parser.py`](../freight/parser.py):
+Three agents use a model. Without a model (`--offline`, or the offline choice in the web
+view) Node 1 reads `key: value;` text and 3A and 4 use rules alone.
 
-- `openai_extractor` (`gpt-6-luna`, chosen by [measurement](model-selection.md)) and
-  `claude_extractor` (`claude-opus-5-6`) read free-form text with structured output. They
-  share one prompt, schema and set of rules. Every value may be left empty, so a missing
-  one reaches a human instead of being invented. Refusals, cut-off replies and dangerous
-  goods without a UN number also go to a human.
-- `rule_extractor` reads structured `key: value;` text offline, for the tests and for
-  `demo.py start --offline`. The demo uses OpenAI by default; `build_graph` takes the
-  extractor as an argument.
+| Agent | What the model does | What code controls |
+|---|---|---|
+| 1 Router | reads free text into fields | validation, the UN number cross-check |
+| 3A Logistics | calls `find_routes`, picks a lane, says why | which lanes can be booked |
+| 4 Synthesizer | explains a failed audit and lists options | violations, route, allowed actions |
 
-The OpenAI path has been run against the live API. The Claude path is tested only against a
-fake HTTP transport. Every other node is deterministic. Extracted figures (budget, value,
-weight, countries) are only checked for format; UN numbers are the one value cross-checked
-against the text.
+**Node 1.** `openai_extractor` (`gpt-6-luna`, chosen by [measurement](model-selection.md))
+and `claude_extractor` (`claude-opus-5-6`) in [`parser.py`](../freight/parser.py) use
+structured output and share one prompt, schema and set of rules. Every value may be left
+empty, so a missing one reaches a human instead of being invented. Refusals, cut-off
+replies, dangerous goods without a UN number and requests for more than one shipment also
+go to a human.
+
+**3A and 4** are in [`agents.py`](../freight/agents.py), for both providers. The logistics
+agent is offered one tool with no arguments: code fills in the shipment, so the model
+cannot change what is being routed. Its choice is booked only if it is in the tool's reply,
+accepts the cargo, uses an allowed mode, meets the deadline when any lane does, is not
+beaten on both cost and time by another lane, and is not over budget when the cheapest
+suitable lane is within it. Otherwise the rule's lane is used (cheapest within the
+deadline) and `ADVICE_REJECTED` is recorded. Node 4 checks again once duty is known: if the total with a dearer model
+lane exceeds the budget or available credit, the rule's lane replaces it. Within those limits it may pay more for speed.
+
+The synthesizer runs inside Node 4, only when the audit fails. Its text is shown to the
+reviewer as advice and nothing reads it back. If either model call fails, the run carries on
+without it. Neither agent sees free text written by the customer.
+
+Extraction and agent paths for both providers are tested against a fake HTTP transport.
+The OpenAI paths have also been run against the live API; the Claude paths have not. Extracted figures
+(budget, value, weight, countries) are only checked for format; UN numbers are the one value
+cross-checked against the text.
+
+**Why sanctions and compliance are not model-driven.** A screening verdict must not be
+something a model can be talked out of, and with mock tariff data there is nothing for a
+compliance model to reason about.
 
 **Questions that are not freight requests.** The same model call labels the message as a
 freight request, a question about the assistant, or off topic. The last two end the run
 with a fixed reply: nothing is screened, paused or booked, and the model writes none of the
 text. Shipment details outrank the label, so a real request is not waved away. The offline
 parser does not do this.
-
-**Why the other agents are not model-driven.** Each is an agent in the graph sense: it owns
-one responsibility, its own tool and its own slice of state, and runs independently (3A and
-3B in parallel). Their decisions are screening verdicts, money and limits, where the same
-input must give the same answer and an auditor must be able to say why. A model there would
-add cost, latency and an injection surface without improving the decision. Natural next
-uses for a model, always with code keeping the final say: explaining a violation to the
-reviewer, or ranking lanes when the trade-off is not numeric.
 
 ## 2. Graph topology
 
@@ -73,9 +86,9 @@ Wiring: [`graph.py`](../freight/graph.py). Edges: [`routing.py`](../freight/rout
 |---|---|---|
 | 1 Router | extract and validate a `Shipment` | none |
 | 2 Sanctions | screen customer, shipper, consignee and other named parties | `screen_entities` |
-| 3A Logistics | choose a lane | `find_routes` |
+| 3A Logistics | choose a lane (model proposes, code verifies) | `find_routes` |
 | 3B Compliance | duties, surcharge, documents | `assess_customs` |
-| 4 Auditor | fan-in barrier; credit, budget, deadline | none |
+| 4 Auditor & Synthesizer | fan-in barrier; credit, budget, deadline; reviewer briefing | none |
 | 5 Human | pause, check the decision, replan | none |
 | dispatch | book once; screen again after an override | `screen_entities` |
 
@@ -98,9 +111,12 @@ class AgentState(TypedDict, total=False):
     total_cost_usd: int | None
     quote_hash: str | None
     route: Route | None
+    briefing: dict | None
     retry_counts: Annotated[dict[str, int], add_counts]
     errors: Annotated[list[ErrorRecord], bounded_errors]
     reroute_count: int
+    outage_retries: int
+    extraction_retries: int
     allowed_modes: list[str]
     human_decision: dict | None
     refusal: dict | None
@@ -129,8 +145,10 @@ def add_counts(old, new):            # increments, safe for parallel writers
 - 3A and 3B write different keys. The keys they share have reducers.
 - Retry counters are separate from the error list, so trimming history cannot reset a limit.
 - Loops are bounded: 2 reroutes per request, and 3 tool attempts per plan (a reroute
-  starts the count again). Each screening makes up to 3 attempts of its own. A refused
-  human decision repeats only when a human sends new input.
+  starts the count again). Each screening makes up to 3 attempts of its own. A request
+  allows 3 re-reads after a model failure and 3 replans after a screening outage.
+- One loop has no count: a refused decision pauses again. It advances only when a human
+  sends new input, and capping it would end an order over a typing mistake.
 - Node 1 resets the results derived from the previous request on the same thread. The
   bounded `messages` and `errors` histories carry over.
 
@@ -163,10 +181,14 @@ g.add_conditional_edges("auditor", routing.after_auditor, {
 run. Re-running only the failed node would never satisfy it. Both are triggered, and the
 branch that already succeeded returns without calling its tool.
 
-**What the retry does.** It repeats the call; it does not rewrite the request from the
-error. It covers schema mismatches and transport failures. A permanent schema change uses
-up the attempts and goes to a human. An error reported by the tool itself, such as an
-unsupported country, is not retried.
+**What the retry does.** After a malformed reply, the next attempt first fetches the
+tool's input schema again (`check_contract`). If the tool is still offered and accepts the
+same arguments, the reply is treated as a passing fault and the call is repeated. If the
+tool is gone, an argument was removed or changed type, or a new one is required, the
+result is `MCP_CONTRACT_CHANGED` and it goes to a human without further attempts.
+Arguments are never renamed or dropped to fit, because that could lose something like the
+hazmat flag. A transport failure is simply repeated. An error reported by the tool itself,
+such as an unsupported country, is not retried.
 
 ## 5. Human-in-the-loop
 
@@ -179,11 +201,11 @@ different process can resume.
 | `CREDIT_EXCEEDED`, `NO_VALID_LANE`, `MCP_RETRIES_EXHAUSTED` | no | yes | yes |
 | `SANCTIONS_REVIEW` (also `clear_match`) | no | yes | yes |
 | `SCREENING_UNAVAILABLE` | no | yes | yes |
-| `INVALID_REQUEST`, `INCOMPLETE_REQUEST`, `HAZMAT_UNRESOLVED` | no | yes | yes |
+| `INVALID_REQUEST`, `INCOMPLETE_REQUEST`, `HAZMAT_UNRESOLVED`, `MULTIPLE_SHIPMENTS` | no | yes | yes |
 | `EXTRACTION_FAILED` (also `retry_extraction`) | no | yes | yes |
 
-`reroute` is offered only while fewer than 2 have been used, except after a screening
-outage. `approve_override` needs
+`reroute` is offered only while fewer than 2 have been used; after a screening outage it
+has a separate limit of 3. `retry_extraction` is limited to 3. `approve_override` needs
 *every* violation to be waivable, so a budget breach with a credit breach cannot be
 approved.
 
@@ -202,6 +224,8 @@ before any screening, so its raw text may name a denied party; a reroute screens
   5678` and similar) must be accounted for, whatever read the request. This pattern check
   is a backstop for a model mistake, not the reader, and cannot cover every wording.
 - A screening outage can be retried with `reroute` without using up the reroute limit.
+- The pause carries an itemised quote: freight, duty and surcharge, each with the agent
+  and raw reply it came from, plus budget and overage.
 - An override is screened once more before booking.
 - The node has no side effects before `interrupt()`, because it re-runs on resume.
 - A booking consumes mock credit. The check and the booking happen under one lock, so
@@ -223,8 +247,9 @@ before any screening, so its raw text may name a denied party; a reroute screens
 4. **Consume and clear.** Node 1 empties `raw_request` once parsed. A rejected request is
    kept, capped at 4,000 characters, for the reviewer.
 5. **Bound histories.** Messages and errors are windowed.
-6. **Scope model input.** The extractor sees only the request text. A model node added
-   later should receive the fields it needs, not the whole state.
+6. **Scope model input.** No model receives the state. The extractor sees only the request
+   text, the logistics agent sees routing fields and lanes, and the synthesizer sees the
+   problems found, the quote and the allowed choices. Their replies are length-capped.
 
 Measured on the demo request at the human pause: about 2,100 characters of state for about
 106,000 characters of raw replies. [`test_memory.py`](../tests/test_memory.py) enforces
@@ -244,11 +269,14 @@ the client connects to it in memory; `mcp_client.TARGET` can be a URL or stdio p
 [`demo.py`](../demo.py) and [`ui.py`](../ui.py) build the same graph; neither contains a
 business rule. Each keeps its own checkpoints and mock ledger.
 
+- **Plain wording:** [`wording.py`](../freight/wording.py) turns codes into sentences for
+  both front ends. It decides nothing. `demo.py --json` prints the full pause payload.
 - **Command line:** `start` runs to the end or to a pause, and `resume` sends the decision
   from a new process. Only the default request has a routing fault injected.
 - **Web view:** shows the graph, what each node wrote, MCP calls, raw replies, logs and the
   booking. It takes the decision at a pause, offers to continue a run that stopped part-way,
   and runs one request at a time. Request-derived text is shown literally.
+- **Models:** `resume` after a replan uses the same models as `start`.
 - **Logs:** every MCP call is logged on `freight.mcp` with the tool, arguments, duration and
   artifact ref, or the failure code. The arguments include party names, so production logs
   need the same access control and retention as the data.
@@ -259,10 +287,10 @@ business rule. Each keeps its own checkpoints and mock ledger.
 |---|---|---|
 | FR-1 parse request | `parser.py`, `make_router` | `test_parser.py`, `test_router.py` |
 | FR-2 screen first | `sanctions_agent`, `after_sanctions` | `test_sanctions.py`, `test_graph.py` |
-| FR-3 transit lanes | `logistics_agent` | `test_logistics.py` |
+| FR-3 transit lanes | `make_logistics`, `agents.py` | `test_logistics.py`, `test_agents.py` |
 | FR-4 duties and dangerous goods | `compliance_agent` | `test_compliance.py` |
 | FR-5 parallel, then audit | `graph.py` | `test_graph.py` |
-| FR-6 credit and budget | `financial_auditor` | `test_auditor.py` |
+| FR-6 credit and budget | `financial_auditor` | `test_auditor.py`, `test_review_gaps.py` |
 | FR-7 pause and persist | `human_override` | `test_human.py`, `test_demo.py` |
 | FR-8 three routes | `after_auditor` | `test_routing.py`, `test_graph.py` |
 | FR-9 own input, general questions | `parser.py`, `demo.py`, `ui.py` | `test_openai_extractor.py`, `test_demo.py`, `test_ui.py` |
@@ -277,11 +305,16 @@ business rule. Each keeps its own checkpoints and mock ledger.
 **Input and extraction**
 - Free-form text needs a model, so the default demo needs a key and sends the request to
   an external API.
+- The logistics agent and synthesizer are not evaluated for quality, only guarded. With
+  three mock lanes there is little to choose, and lane choice can differ between runs.
+  A failed audit costs one extra model call and each routing costs two.
 - Listing every named party and reading figures correctly depends on the model, and only a
   small [smoke test](model-selection.md) measures it.
 - Hazmat is detected from written UN numbers only. A description without a number is
   missed, and text such as "UN 2030" is wrongly read as one (which stops for a human).
 - One UN number per shipment. A request with two can only be terminated.
+- One shipment per request. Spotting a second one depends on the model; no code check
+  backs it up.
 - A figure after a UN number is skipped only when it carries a weight, volume, money or time unit.
   Other bare four-digit numbers in a list are treated as UN numbers.
 - Dangerous goods handling is minimal: a surcharge, a lane flag and a declaration check.

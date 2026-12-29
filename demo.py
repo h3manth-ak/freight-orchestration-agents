@@ -9,9 +9,11 @@
   python demo.py resume retry_extraction               # after a model outage (or --claude)
   python demo.py resume clear_match <clear_token> "<reason>"
   python demo.py resume terminate
+Add --json to see the full pause payload.
 Run the two commands separately: state survives in checkpoints.sqlite.
 """
 import json
+import logging
 import os
 import shutil
 import sys
@@ -20,8 +22,10 @@ from pathlib import Path
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 
-from freight import artifacts, mcp_server
+from freight import artifacts, mcp_server, wording
+from freight.agents import claude_agents, openai_agents
 from freight.graph import build_graph
+from freight.nodes import itemised_quote
 from freight.parser import claude_extractor, openai_extractor, rule_extractor
 
 REQUEST = ("customer_id: ACME; shipper: Northwind Chemicals; consignee: Rhine Coatings; "
@@ -37,9 +41,9 @@ HERE = Path(__file__).resolve().parent
 DEMO_DIR = HERE / ".artifacts" / "demo"   # the only ledger the demo may reset
 
 
-# flag -> (extractor factory, the one variable it may read from .env)
-MODELS = {"--openai": (openai_extractor, "OPENAI_API_KEY"),
-          "--claude": (claude_extractor, "ANTHROPIC_API_KEY")}
+# flag -> (extractor factory, the one variable it may read from .env, agents factory)
+MODELS = {"--openai": (openai_extractor, "OPENAI_API_KEY", openai_agents),
+          "--claude": (claude_extractor, "ANTHROPIC_API_KEY", claude_agents)}
 
 
 def load_model_key(wanted: str, path: str = str(HERE / ".env")) -> None:
@@ -83,9 +87,57 @@ def decision_from(argv: list[str]) -> dict:
     sys.exit(__doc__)
 
 
+def resume_commands(pause: dict) -> list[str]:
+    """The exact command for each decision this pause allows."""
+    commands = []
+    for action in pause["allowed_actions"]:
+        command = f"python demo.py resume {action}"
+        if action == "approve_override":
+            command += f" {pause['quote_hash']}"
+        elif action == "clear_match":
+            command += f' {pause["clear_token"]} "<reason>"'
+        elif action == "reroute":
+            if not pause["shipment"]:
+                continue   # completing a rejected request needs the web view
+            command += " budget_usd=<amount>   (also deadline_days=, mode=sea|any)"
+        commands.append(f"  {wording.action_label(action, True):<30}{command}")
+    return commands
+
+
+def report(out: dict, full: bool = False) -> None:
+    for message in out["messages"]:
+        print("-", message.content)
+    for notice in wording.recovered(out):
+        print("note:", notice)
+    if "__interrupt__" not in out:
+        status = out.get("status")
+        quote = itemised_quote(out) if status == "DISPATCHED" else None
+        if quote:
+            print("\nBooked.", *wording.quote_text(quote), sep="\n")
+        print("status:", status, out.get("dispatch_id") or "")
+        return
+    pause = out["__interrupt__"][0].value
+    print("\nPAUSED: a decision is needed")
+    for item in pause["violations"]:
+        print(f"  {wording.explain(item)} [{item['code']}]")
+    for item in pause["recent_errors"]:
+        print(" ", wording.trouble(item))
+    if pause["quote"]:
+        print(*wording.quote_text(pause["quote"]), sep="\n")
+    if pause["briefing"]:
+        print("\nAdvice written by a model:", pause["briefing"]["summary"])
+        for option in pause["briefing"]["options"]:
+            print("  *", option)
+    print("\nYou can:", *resume_commands(pause), sep="\n")
+    if full:
+        print(json.dumps(pause, indent=2))
+
+
 def main(argv: list[str], database: str = str(HERE / "checkpoints.sqlite")) -> None:
     # the demo keeps its own mock ledger, so resetting it touches nothing else
     os.environ["ARTIFACT_DIR"] = str(DEMO_DIR)
+    full = "--json" in argv
+    argv = [item for item in argv if item != "--json"]
     flag = argv[-1] if argv and argv[-1] in (*MODELS, "--offline") else None
     if flag:
         argv = argv[:-1]
@@ -97,18 +149,27 @@ def main(argv: list[str], database: str = str(HERE / "checkpoints.sqlite")) -> N
     if flag and (not reads_text or flag == "--offline" and not starting):
         sys.exit(__doc__)
     model = (flag or "--openai") if reads_text and flag != "--offline" else None
-    extract = rule_extractor
-    if model:
-        factory, key = MODELS[model]
+    extract, advise, synthesize = rule_extractor, None, None
+    # a later `resume` that replans uses the same models as `start` did
+    remembered = Path(database + ".reader")
+    reader = model
+    if argv[:1] == ["resume"] and argv[1:2] in (["reroute"], ["clear_match"]):
+        saved = remembered.read_text() if remembered.exists() else ""
+        reader = saved if saved in MODELS else None
+    if reader:
+        factory, key, agents = MODELS[reader]
         load_model_key(key)
         if key == "OPENAI_API_KEY" and not os.environ.get(key):
             sys.exit("OPENAI_API_KEY is not set: add it to .env, or run "
                      "python demo.py start --offline")
-        extract = factory()
+        if model:
+            extract = factory()
+        advise, synthesize = agents()
     with SqliteSaver.from_conn_string(database) as saver:
-        graph = build_graph(saver, extract)
+        graph = build_graph(saver, extract, advise, synthesize)
         if starting:
             saver.delete_thread("demo-1")
+            remembered.write_text(model or "--offline")
             # mock bookings use up credit, so each demo starts with an empty ledger
             shutil.rmtree(artifacts.root() / "dispatch", ignore_errors=True)
             default = FREE_REQUEST if model else REQUEST
@@ -124,15 +185,11 @@ def main(argv: list[str], database: str = str(HERE / "checkpoints.sqlite")) -> N
             out = graph.invoke(Command(resume=decision), CONFIG)
         else:
             sys.exit(__doc__)
-        for message in out["messages"]:
-            print("-", message.content)
-        for error in out.get("errors", []):
-            print("error:", error["node"], error["code"], error["detail"][:90])
-        if "__interrupt__" in out:
-            print("PAUSED:", json.dumps(out["__interrupt__"][0].value, indent=2))
-        else:
-            print("status:", out.get("status"), out.get("dispatch_id") or "")
+        report(out, full)
 
 
 if __name__ == "__main__":
+    # the report below says what happened; request and tool logs would bury it
+    for noisy in ("freight", "httpx", "httpx2", "mcp"):
+        logging.getLogger(noisy).setLevel(logging.ERROR)
     main(sys.argv[1:])
