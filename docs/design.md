@@ -239,7 +239,21 @@ are never deleted. Production needs a retention policy for both.
 the client connects to it in memory; `mcp_client.TARGET` can be a URL or stdio parameters
 (stdio is tested).
 
-## 8. Requirement traceability
+## 8. Front ends and observability
+
+[`demo.py`](../demo.py) and [`ui.py`](../ui.py) build the same graph; neither contains a
+business rule. Each keeps its own checkpoints and mock ledger.
+
+- **Command line:** `start` runs to the end or to a pause, and `resume` sends the decision
+  from a new process. Only the default request has a routing fault injected.
+- **Web view:** shows the graph, what each node wrote, MCP calls, raw replies, logs and the
+  booking. It takes the decision at a pause, offers to continue a run that stopped part-way,
+  and runs one request at a time. Request-derived text is shown literally.
+- **Logs:** every MCP call is logged on `freight.mcp` with the tool, arguments, duration and
+  artifact ref, or the failure code. The arguments include party names, so production logs
+  need the same access control and retention as the data.
+
+## 9. Requirement traceability
 
 | Requirement | Code | Tests |
 |---|---|---|
@@ -250,15 +264,15 @@ the client connects to it in memory; `mcp_client.TARGET` can be a URL or stdio p
 | FR-5 parallel, then audit | `graph.py` | `test_graph.py` |
 | FR-6 credit and budget | `financial_auditor` | `test_auditor.py` |
 | FR-7 pause and persist | `human_override` | `test_human.py`, `test_demo.py` |
-| FR-9 own input, general questions | `parser.py`, `demo.py`, `ui.py` | `test_openai_extractor.py`, `test_demo.py`, `test_ui.py` |
 | FR-8 three routes | `after_auditor` | `test_routing.py`, `test_graph.py` |
+| FR-9 own input, general questions | `parser.py`, `demo.py`, `ui.py` | `test_openai_extractor.py`, `test_demo.py`, `test_ui.py` |
 | NFR-1 fail closed | `screen_parties`, `sanctions_agent` | `test_sanctions.py`, `test_mcp.py` |
 | NFR-2 bounded loops | `state.py` limits | `test_graph.py`, `test_human.py` |
 | NFR-3 small state | `call_tool` | `test_memory.py` |
 | NFR-4 deterministic decisions | `financial_auditor` | `test_auditor.py` |
 | NFR-5 no double booking | `dispatch` | `test_dispatch.py` |
 
-## 9. Known limitations
+## 10. Known limitations
 
 **Input and extraction**
 - Free-form text needs a model, so the default demo needs a key and sends the request to
@@ -294,6 +308,7 @@ the client connects to it in memory; `mcp_client.TARGET` can be a URL or stdio p
   it would come from the signed-in caller, not from the text.
 
 **Operations**
+- The web view has no login and listens on `localhost` only; do not expose it.
 - The mock covers ten countries. An unsupported code cannot be changed by a reroute.
 - Every tool-reported error is treated as permanent, including ones a real server might
   report for a passing problem.
