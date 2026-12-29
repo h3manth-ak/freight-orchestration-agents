@@ -4,7 +4,7 @@ import re
 from langchain_core.messages import AIMessage
 from pydantic import ValidationError
 
-from .mcp_client import Routes, ToolFailure, call_tool, screen_parties
+from .mcp_client import Customs, Routes, ToolFailure, call_tool, screen_parties
 from .parser import Extractor
 from .state import MAX_RETRIES, AgentState, Shipment
 
@@ -108,3 +108,19 @@ def logistics_agent(state: AgentState) -> dict:
     return {"logistics": {"lane": best.model_dump() if best else None,
                           "options": len(lanes), "ref": ref},
             "messages": say(f"Lane: {best.lane_id if best else 'none'}")}
+
+
+# ---- Node 3B ---------------------------------------------------------------
+def compliance_agent(state: AgentState) -> dict:
+    if state.get("compliance"):
+        return {}
+    s = state["shipment"]
+    try:
+        customs, ref = call_tool("assess_customs", {
+            "origin": s["origin"], "destination": s["destination"],
+            "cargo_value_usd": s["cargo_value_usd"],
+            "hazmat_un_number": s["hazmat_un_number"]}, Customs)
+    except ToolFailure as exc:
+        return failure("compliance", exc, state)
+    return {"compliance": {**customs.model_dump(), "ref": ref},
+            "messages": say(f"Duties ${customs.duty_usd:,}")}
