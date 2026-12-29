@@ -3,13 +3,16 @@ import re
 
 import pytest
 
+import demo
 from demo import load_model_key, main
 from freight import mcp_server
+from freight.parser import rule_extractor
 
 
 @pytest.fixture(autouse=True)
 def isolate(tmp_path, monkeypatch):
     monkeypatch.setenv("ARTIFACT_DIR", str(tmp_path))
+    monkeypatch.setattr(demo, "DEMO_DIR", tmp_path / "demo")
     mcp_server.FAULTS.clear()
 
 
@@ -47,3 +50,31 @@ def test_a_reroute_from_the_command_line_dispatches(tmp_path, capsys):
 def test_malformed_decisions_show_the_usage(tmp_path, args):
     with pytest.raises(SystemExit):
         main(["resume", *args], str(tmp_path / "c.sqlite"))
+
+
+def test_the_demo_never_resets_another_ledger(tmp_path, monkeypatch):
+    other = tmp_path / "real" / "dispatch"
+    other.mkdir(parents=True)
+    (other / "booking.json").write_text("{}")
+    monkeypatch.setenv("ARTIFACT_DIR", str(other.parent))
+    main(["start"], str(tmp_path / "c.sqlite"))
+    assert (other / "booking.json").exists()
+
+
+def test_a_model_outage_can_be_retried_from_the_command_line(tmp_path, monkeypatch, capsys):
+    replies = iter([RuntimeError("down"), None])
+
+    def extract(text):
+        failure = next(replies)
+        if failure:
+            raise failure
+        return rule_extractor(demo.REQUEST)
+
+    monkeypatch.setitem(demo.MODELS, "--openai", (lambda: extract, "UNUSED_KEY"))
+    database = str(tmp_path / "c.sqlite")
+    main(["start", "--openai"], database)
+    assert "EXTRACTION_FAILED" in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        main(["resume", "retry_extraction"], database)
+    main(["resume", "retry_extraction", "--openai"], database)
+    assert "BUDGET_BREACHED" in capsys.readouterr().out
