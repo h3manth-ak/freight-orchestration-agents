@@ -1,6 +1,7 @@
 import pytest
 
-from freight import mcp_server
+from freight import mcp_server, nodes
+from freight.mcp_client import Lane, Routes
 from freight.nodes import logistics_agent
 
 SHIPMENT = {"origin": "US", "destination": "DE", "weight_kg": 10, "deadline_days": 30,
@@ -28,8 +29,19 @@ def test_picks_the_cheapest_lane_within_the_deadline():
     assert lane(route({"deadline_days": 5})) == "AIR-1"
 
 
-def test_impossible_deadline_still_returns_a_lane_to_audit():
-    assert lane(route({"deadline_days": 1})) == "SEA-7"
+def test_impossible_deadline_offers_the_fastest_lane():
+    assert lane(route({"deadline_days": 1})) == "AIR-1"
+
+
+def test_a_lane_arriving_exactly_on_the_deadline_counts():
+    assert lane(route({"deadline_days": 4})) == "AIR-1"
+
+
+def test_equal_cost_prefers_the_quicker_lane(monkeypatch):
+    routes = Routes(lanes=[Lane(lane_id=i, mode="sea", cost_usd=1, transit_days=d,
+                                accepts_dg=True) for i, d in (("SLOW", 9), ("QUICK", 3))])
+    monkeypatch.setattr(nodes, "call_tool", lambda *args: (routes, "sha256:x"))
+    assert lane(route()) == "QUICK"
 
 
 def test_allowed_modes_filter_lanes():

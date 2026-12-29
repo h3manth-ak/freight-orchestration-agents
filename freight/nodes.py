@@ -118,8 +118,11 @@ def logistics_agent(state: AgentState) -> dict:
              if (not allowed or ln.mode in allowed)
              and (ln.accepts_dg or not s["hazmat_un_number"])]
     in_time = [ln for ln in lanes if ln.transit_days <= s["deadline_days"]]
-    # cheapest lane that meets the deadline; else the cheapest, for the auditor to flag
-    best = min(in_time or lanes, key=lambda ln: (ln.cost_usd, ln.transit_days), default=None)
+    # cheapest lane that meets the deadline; if none does, offer the fastest
+    if in_time:
+        best = min(in_time, key=lambda ln: (ln.cost_usd, ln.transit_days))
+    else:
+        best = min(lanes, key=lambda ln: (ln.transit_days, ln.cost_usd), default=None)
     return {"logistics": {"lane": best.model_dump() if best else None,
                           "options": len(lanes), "ref": ref},
             "messages": say(f"Lane: {best.lane_id if best else 'none'}")}
