@@ -12,18 +12,18 @@ and approvals are deterministic.
 Only Node 1 calls a model, through the `Extractor` seam in
 [`parser.py`](../freight/parser.py):
 
-- `claude_extractor` reads free-form text with Claude (`claude-opus-5-6` by default) using
-  the Anthropic SDK and structured output. Every field may be left empty, so a missing
-  value reaches a human instead of being invented. Refusals, cut-off replies and dangerous
-  goods without a UN number also go to a human. Some policy declines may be retried by
-  the API on a fallback model.
+- `openai_extractor` (`gpt-6-luna`, chosen by [measurement](model-selection.md)) and
+  `claude_extractor` (`claude-opus-5-6`) read free-form text with structured output. They
+  share one prompt, schema and set of rules. Every value may be left empty, so a missing
+  one reaches a human instead of being invented. Refusals, cut-off replies and dangerous
+  goods without a UN number also go to a human.
 - `rule_extractor`, the default, reads `key: value;` text offline, so tests and the basic
   demo need no key.
 
-The Claude path is tested through the real SDK against a fake HTTP transport; **it has not
-yet been run against the live API**. Every other node is deterministic. Extracted figures
-(budget, value, weight, countries) are only checked for format; UN numbers are the one value
-cross-checked against the text.
+The OpenAI path has been run against the live API. The Claude path is tested only against a
+fake HTTP transport. Every other node is deterministic. Extracted figures (budget, value,
+weight, countries) are only checked for format; UN numbers are the one value cross-checked
+against the text.
 
 ## 2. Graph topology
 
@@ -229,9 +229,9 @@ the client connects to it in memory; `mcp_client.TARGET` can be a URL or stdio p
 ## 9. Known limitations
 
 **Input and extraction**
-- Free-form text needs the Claude extractor, which sends the request to an external API.
-- Listing every named party and reading figures correctly depends on the model, and no
-  evaluation set measures how well it does.
+- Free-form text needs a model extractor, which sends the request to an external API.
+- Listing every named party and reading figures correctly depends on the model, and only a
+  small [smoke test](model-selection.md) measures it.
 - Hazmat is detected from written UN numbers only. A description without a number is
   missed, and text such as "UN 2030" is wrongly read as one (which stops for a human).
 - One UN number per shipment. A request with two can only be terminated.

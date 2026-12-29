@@ -1,6 +1,7 @@
 """Over-budget hazmat shipment: run to the pause, then resume with a decision.
 
   python demo.py start                 # offline parser, no key needed
+  python demo.py start --openai        # free-form text read by OpenAI (billed)
   python demo.py start --claude        # free-form text read by Claude (billed)
   python demo.py resume approve_override <quote_hash shown at the pause>
   python demo.py resume terminate
@@ -16,7 +17,7 @@ from langgraph.types import Command
 
 from freight import artifacts, mcp_server
 from freight.graph import build_graph
-from freight.parser import claude_extractor, rule_extractor
+from freight.parser import claude_extractor, openai_extractor, rule_extractor
 
 REQUEST = ("customer_id: ACME; shipper: Northwind Chemicals; consignee: Rhine Coatings; "
            "origin: US; destination: DE; cargo: lithium batteries; weight_kg: 12000; "
@@ -29,25 +30,33 @@ FREE_REQUEST = (
 CONFIG = {"configurable": {"thread_id": "demo-1"}}
 
 
-def load_model_key(path: str = ".env") -> None:
-    """Take ANTHROPIC_API_KEY, and nothing else, from .env if it is not already set."""
-    if "ANTHROPIC_API_KEY" in os.environ or not os.path.exists(path):
+# flag -> (extractor factory, the one variable it may read from .env)
+MODELS = {"--openai": (openai_extractor, "OPENAI_API_KEY"),
+          "--claude": (claude_extractor, "ANTHROPIC_API_KEY")}
+
+
+def load_model_key(wanted: str, path: str = ".env") -> None:
+    """Take that one variable, and nothing else, from .env if it is not already set."""
+    if wanted in os.environ or not os.path.exists(path):
         return
     with open(path) as file:
         for line in file:
             name, _, value = line.strip().partition("=")
-            if name == "ANTHROPIC_API_KEY" and value:
+            if name == wanted and value:
                 os.environ[name] = value.strip("\"'")
 
 
 def main(argv: list[str], database: str = "checkpoints.sqlite") -> None:
     # the demo keeps its own mock ledger, so resetting it touches nothing else
     os.environ.setdefault("ARTIFACT_DIR", ".artifacts/demo")
-    live = argv == ["start", "--claude"]
+    live = len(argv) == 2 and argv[0] == "start" and argv[1] in MODELS
+    extract = rule_extractor
     if live:
-        load_model_key()
+        factory, key = MODELS[argv[1]]
+        load_model_key(key)
+        extract = factory()
     with SqliteSaver.from_conn_string(database) as saver:
-        graph = build_graph(saver, claude_extractor() if live else rule_extractor)
+        graph = build_graph(saver, extract)
         if argv == ["start"] or live:
             saver.delete_thread("demo-1")
             # mock bookings use up credit, so each demo starts with an empty ledger

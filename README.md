@@ -4,7 +4,7 @@ A multi-agent system for cross-border freight orchestration, built with LangGrap
 the Model Context Protocol (MCP).
 
 **Status:** the pipeline runs end to end against mock tools and data. The default parser reads
-`key: value;` requests offline; Claude can be used for free-form text.
+`key: value;` requests offline; OpenAI or Claude can read free-form text.
 
 ## Run it
 
@@ -17,17 +17,17 @@ python demo.py start                      # over-budget hazmat shipment, pauses
 python demo.py resume approve_override <quote_hash>   # new process, resumes from SQLite
 ```
 
-### Free-form requests with Claude
+### Free-form requests with a model
 
 ```bash
-ant auth login   # or set ANTHROPIC_API_KEY (environment or .env)
-python demo.py start --claude
+python demo.py start --openai    # OPENAI_API_KEY in the environment or .env
+python demo.py start --claude    # ant auth login, or set ANTHROPIC_API_KEY
 ```
 
-The `ant` CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart.
-Calls are billed to your account. The default model, `claude-opus-5-6`, needs 30-day
-data retention. `FREIGHT_MODEL` can select another Claude model that supports `effort`
-and server-side fallbacks, such as `claude-sonnet-5-6`.
+Calls are billed to your account. OpenAI uses `gpt-6-luna`
+([why](docs/model-selection.md)). The Claude path uses `claude-opus-5-6`, needs 30-day
+data retention, and has not been run against the live API. The `ant` CLI:
+https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
 
 - [Technical design](docs/design.md): state schema, topology, routing, memory lifecycle
 - [Requirements](docs/requirements.md)

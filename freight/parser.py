@@ -4,11 +4,13 @@ import re
 from typing import Callable
 
 import anthropic
+import openai
 from pydantic import BaseModel, Field, ValidationError
 
 Extractor = Callable[[str], dict]
 
 MODEL = "claude-opus-5-6"   # override with FREIGHT_MODEL
+OPENAI_MODEL = "gpt-6-luna"   # see docs/model-selection.md; override with FREIGHT_OPENAI_MODEL
 
 PROMPT = """You turn a freight request into structured fields.
 
@@ -25,7 +27,9 @@ so an empty field is safe and a guessed one is not.
 - deadline_days: only if stated as a duration. Null for a calendar date.
 - hazmat_un_number: as UN followed by four digits, only if the number is written.
 - dangerous_goods: true if the request describes anything hazardous, with or without
-  a UN number."""
+  a UN number.
+- unidentified_hazard: true if any hazardous item lacks its own written UN number, even
+  when another item in the same request has one."""
 
 
 class UnidentifiedHazard(ValueError):
@@ -48,6 +52,25 @@ class Draft(BaseModel):
     deadline_days: int | None
     hazmat_un_number: str | None
     dangerous_goods: bool
+    unidentified_hazard: bool
+
+
+def wrap_request(text: str) -> str:
+    # a sender must not be able to close the data block and pose as instructions
+    text = re.sub(r"<\s*/?\s*request\b[^>]*>?", " ", text, flags=re.IGNORECASE)
+    return f"<request>\n{text}\n</request>"
+
+
+def draft_fields(draft: Draft) -> dict:
+    """Rules applied to any model's reply before `Shipment` sees it."""
+    if draft.unidentified_hazard or (draft.dangerous_goods and not draft.hazmat_un_number):
+        raise UnidentifiedHazard("dangerous goods described without a UN number")
+    fields = draft.model_dump(exclude={"dangerous_goods", "unidentified_hazard"})
+    if fields["hazmat_un_number"]:   # "UN 3480" and "un-3480" mean UN3480
+        fields["hazmat_un_number"] = re.sub(r"[\s.-]", "", fields["hazmat_un_number"]).upper()
+    named = {str(fields[k]).casefold() for k in ("shipper", "consignee")}
+    fields["other_parties"] = [n for n in fields["other_parties"] if n.casefold() not in named]
+    return {k: v for k, v in fields.items() if v not in (None, [])}
 
 
 def claude_extractor(client: anthropic.Anthropic | None = None) -> Extractor:
@@ -65,7 +88,7 @@ def claude_extractor(client: anthropic.Anthropic | None = None) -> Extractor:
                 betas=["server-side-fallback-2026-07-01"],
                 fallbacks="default",
                 system=PROMPT,
-                messages=[{"role": "user", "content": f"<request>\n{text}\n</request>"}],
+                messages=[{"role": "user", "content": wrap_request(text)}],
             )
         except ValidationError as exc:
             # parse() validates before we can see stop_reason: cut off or refused text
@@ -73,10 +96,31 @@ def claude_extractor(client: anthropic.Anthropic | None = None) -> Extractor:
         draft = response.parsed_output
         if response.stop_reason != "end_turn" or draft is None:
             raise RuntimeError(f"no usable reply: {response.stop_reason}")
-        if draft.dangerous_goods and not draft.hazmat_un_number:
-            raise UnidentifiedHazard("dangerous goods described without a UN number")
-        fields = draft.model_dump(exclude={"dangerous_goods"})
-        return {k: v for k, v in fields.items() if v not in (None, [])}
+        return draft_fields(draft)
+
+    return extract
+
+
+def openai_extractor(client: openai.OpenAI | None = None,
+                     model: str | None = None) -> Extractor:
+    """Read free-form text with OpenAI. Credentials come from the environment."""
+    client = client or openai.OpenAI(timeout=60.0)
+
+    def extract(text: str) -> dict:
+        try:
+            response = client.responses.parse(
+                model=model or os.environ.get("FREIGHT_OPENAI_MODEL", OPENAI_MODEL),
+                instructions=PROMPT,
+                input=wrap_request(text),
+                text_format=Draft,
+                store=False,   # do not keep customer requests on the provider side
+            )
+        except ValidationError as exc:
+            raise RuntimeError("no usable reply: cut off or not in the schema") from exc
+        draft = response.output_parsed   # None for a refusal
+        if response.status != "completed" or draft is None:
+            raise RuntimeError(f"no usable reply: {response.status}")
+        return draft_fields(draft)
 
     return extract
 
