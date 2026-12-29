@@ -22,26 +22,30 @@ def violation(code: str, detail: str, waivable: bool = False) -> dict:
 
 # ---- Node 1 ----------------------------------------------------------------
 def make_router(extract: Extractor):
-    def reject(code: str, detail: str) -> dict:
-        return {"shipment": None, "raw_request": "",
+    def reject(code: str, detail: str, text: str) -> dict:
+        # nothing was parsed, so keep the (capped) text for the human reviewer
+        return {"shipment": None, "raw_request": text[:MAX_REQUEST],
                 "violations": [violation(code, detail)],
                 "messages": say(f"Cannot parse request: {detail[:200]}")}
 
     def input_router(state: AgentState) -> dict:
         text = state.get("raw_request") or ""
+        if not isinstance(text, str):
+            return reject("INVALID_REQUEST", "request is not text", "")
         if not text.strip() or len(text) > MAX_REQUEST:
-            return reject("INVALID_REQUEST", f"empty or over {MAX_REQUEST} characters")
+            return reject("INVALID_REQUEST", f"empty or over {MAX_REQUEST} characters", text)
         try:
             shipment = Shipment.model_validate(extract(text))
         except ValidationError as exc:
             fields = ", ".join(".".join(map(str, e["loc"])) or "request" for e in exc.errors())
-            return reject("INCOMPLETE_REQUEST", f"missing/invalid: {fields}")
+            return reject("INCOMPLETE_REQUEST", f"missing/invalid: {fields}", text)
         except Exception as exc:   # model or parser boundary: fail to a human
-            return reject("EXTRACTION_FAILED", f"{type(exc).__name__}: {exc}")
+            return reject("EXTRACTION_FAILED", f"{type(exc).__name__}: {exc}", text)
         # whoever extracted it, every UN number in the text must be accounted for
         declared = {"UN" + digits for digits in UN_NUMBER.findall(text)}
         if declared - {shipment.hazmat_un_number}:
-            return reject("HAZMAT_UNRESOLVED", f"UN numbers not captured: {sorted(declared)}")
+            return reject("HAZMAT_UNRESOLVED", f"UN numbers not captured: {sorted(declared)}",
+                          text)
         return {"shipment": shipment.model_dump(), "raw_request": "", "violations": [],
                 "messages": say(f"Parsed {shipment.origin}->{shipment.destination}")}
 

@@ -48,3 +48,9 @@ def test_un_number_outside_the_hazmat_field_is_not_lost():
         "cargo: batteries", "cargo: batteries UN 3480")
     out = router({"raw_request": text})
     assert out["shipment"] is None and code(out) == "HAZMAT_UNRESOLVED"
+
+
+def test_rejected_text_is_kept_for_the_reviewer():
+    assert router({"raw_request": "origin: US"})["raw_request"] == "origin: US"
+    assert len(router({"raw_request": "x" * 9000})["raw_request"]) == MAX_REQUEST
+    assert code(router({"raw_request": ["not", "text"]})) == "INVALID_REQUEST"
