@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import sqlite3
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -75,11 +76,22 @@ def make_extractor(flag):
     return factory()
 
 
+@st.cache_resource
+def run_lock():
+    """Shared by every browser tab: the log capture and injected fault are process-wide."""
+    return threading.Lock()
+
+
 def run(payload, flag, fault=False):
+    with run_lock():
+        stream(payload, flag, fault)
+
+
+def stream(payload, flag, fault):
     """Stream the graph, recording what every node wrote."""
     st.session_state.failure = None
     trace, logs = st.session_state.trace, st.session_state.logs
-    handler, root = Capture(logs), logging.getLogger()
+    handler, root = Capture(logs), logging.getLogger("freight")
     level = root.level
     root.addHandler(handler)
     root.setLevel(logging.INFO)
