@@ -9,6 +9,7 @@ from freight.graph import build_graph
 REQUEST = ("customer_id: ACME; shipper: Northwind; consignee: Rhine; origin: US; "
            "destination: DE; cargo: batteries; weight_kg: 12000; cargo_value_usd: 100000; "
            "budget_usd: 45000; deadline_days: 30; hazmat_un_number: UN3480")
+WITHIN_BUDGET = REQUEST.replace("budget_usd: 45000", "budget_usd: 50000")
 
 
 @pytest.fixture(autouse=True)
@@ -38,9 +39,6 @@ def test_branches_run_concurrently(monkeypatch):
 
     monkeypatch.setattr(nodes, "call_tool", meet)
     assert run()["compliance"]
-
-
-WITHIN_BUDGET = REQUEST.replace("budget_usd: 45000", "budget_usd: 50000")
 
 
 def test_dispatch_approved_route():
@@ -87,7 +85,8 @@ def test_nothing_is_computed_unless_screening_is_clear(request_text):
 
 
 @pytest.mark.parametrize("second", [
-    REQUEST.replace("cargo_value_usd: 100000", "cargo_value_usd: 200000"), "origin: US"])
+    WITHIN_BUDGET.replace("cargo_value_usd: 100000", "cargo_value_usd: 200000")
+    .replace("budget_usd: 50000", "budget_usd: 60000"), "origin: US"])
 def test_a_new_request_on_the_same_thread_starts_clean(second):
     graph = build_graph(InMemorySaver())
     config = {"configurable": {"thread_id": "t"}}
@@ -95,6 +94,7 @@ def test_a_new_request_on_the_same_thread_starts_clean(second):
     graph.invoke({"raw_request": REQUEST}, config)
     out = graph.invoke({"raw_request": second}, config)
     assert out["retry_counts"] == {}
+    assert out["route"] == ("dispatch_approved" if out["shipment"] else None)
     if out["shipment"]:
         assert out["compliance"]["duty_usd"] == 10400
     else:

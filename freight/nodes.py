@@ -23,7 +23,7 @@ def fresh_request() -> dict:
     return {"screening": None, "logistics": None, "compliance": None, "status": None,
             "dispatch_id": None, "total_cost_usd": None, "quote_hash": None,
             "human_decision": None, "reroute_count": 0, "allowed_modes": [],
-            "retry_counts": {RESET: 1}}
+            "route": None, "retry_counts": {RESET: 1}}
 
 
 def say(text: str) -> list:
