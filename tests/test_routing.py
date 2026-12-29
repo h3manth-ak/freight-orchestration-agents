@@ -1,6 +1,6 @@
 import pytest
 
-from freight.routing import after_auditor, after_router, after_sanctions
+from freight.routing import after_auditor, after_human, after_router, after_sanctions
 
 
 def test_only_a_parsed_shipment_is_screened():
@@ -18,3 +18,10 @@ def test_only_clear_screening_proceeds(status, target):
                                    "interrupt_for_human_override"])
 def test_auditor_edge_follows_the_recorded_route(route):
     assert after_auditor({"route": route}) == route
+
+
+@pytest.mark.parametrize("decision,target", [
+    (None, "human"), ({"action": "terminate"}, "end"),
+    ({"action": "approve_override"}, "dispatch"), ({"action": "reroute"}, "sanctions")])
+def test_human_decision_routing(decision, target):
+    assert after_human({"human_decision": decision}) == target
