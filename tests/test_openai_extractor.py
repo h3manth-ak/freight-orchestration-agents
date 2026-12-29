@@ -98,3 +98,16 @@ def test_questions_get_a_fixed_reply_and_never_pause(kind):
 def test_shipment_details_outrank_a_wrong_label():
     out = route(reply={**REPLY, "intent": "off_topic"})
     assert out["shipment"]["destination"] == "DE"
+
+
+@pytest.mark.parametrize("text", ["Can you move our UN3480 batteries to Hamburg?",
+                                  "Could you ship 12 tonnes for us?",
+                                  "Can you do it for $45,000?"])
+def test_a_mislabelled_request_reaches_a_human(text):
+    out = route(text, reply={**NOTHING, "intent": "about_assistant"})
+    assert out["violations"][0]["code"] == "INCOMPLETE_REQUEST" and out["raw_request"] == text
+
+
+def test_a_hazard_flag_outranks_the_label():
+    out = route("paint?", reply={**NOTHING, "intent": "off_topic", "dangerous_goods": True})
+    assert out["violations"][0]["code"] == "HAZMAT_UNRESOLVED"

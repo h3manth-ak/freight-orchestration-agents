@@ -54,6 +54,11 @@ REPLIES = {
 }
 
 
+# money or weight in a "question" means it may be a request the model mislabelled
+FIGURES = re.compile(r"\$\s*[0-9]|[0-9]\s*(?:kg|kilos?|tonnes?|tons?|lbs?|usd|dollars?)\b",
+                     re.IGNORECASE)
+
+
 # Mock corporate credit ledger: customer -> available credit (USD).
 CREDIT = {"ACME": 100_000, "SMALLCO": 20_000}
 
@@ -144,6 +149,9 @@ def make_router(extract: Extractor):
         try:
             shipment = Shipment.model_validate(extract(text))
         except NotARequest as exc:
+            if un_numbers(text) or FIGURES.search(text):   # never drop those unseen
+                return reject("INCOMPLETE_REQUEST",
+                              "reads as a question but names cargo figures", text)
             return {**fresh_request(), "shipment": None, "raw_request": "", "declared_un": [],
                     "violations": [], "status": "ANSWERED",
                     "messages": say(REPLIES[exc.kind])}

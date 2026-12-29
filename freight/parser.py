@@ -79,7 +79,9 @@ def wrap_request(text: str) -> str:
 def draft_fields(draft: Draft) -> dict:
     """Rules applied to any model's reply before `Shipment` sees it."""
     # shipment details outrank the label: a real request must not be waved away
-    details = ("shipper", "consignee", "origin", "destination", "cargo", "weight_kg")
+    details = ("shipper", "consignee", "origin", "destination", "cargo", "weight_kg",
+               "cargo_value_usd", "budget_usd", "deadline_days", "hazmat_un_number",
+               "dangerous_goods", "unidentified_hazard")
     if draft.intent != "freight_request" and not any(getattr(draft, f) for f in details):
         raise NotARequest(draft.intent)
     if draft.unidentified_hazard or (draft.dangerous_goods and not draft.hazmat_un_number):
