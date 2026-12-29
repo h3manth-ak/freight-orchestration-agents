@@ -19,6 +19,12 @@ python demo.py resume approve_override <quote_hash>   # new process, resumes fro
 python demo.py resume reroute budget_usd=50000
 ```
 
+For a web view of each node, MCP call, log line and state change (offline by default):
+
+```bash
+streamlit run ui.py
+```
+
 Other ways to read the request:
 
 ```bash

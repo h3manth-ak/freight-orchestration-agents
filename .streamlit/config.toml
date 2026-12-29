@@ -1,0 +1,6 @@
+[server]
+# the page can spend API credit and approve bookings, and has no login
+address = "localhost"
+
+[browser]
+gatherUsageStats = false
