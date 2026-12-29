@@ -38,7 +38,7 @@ def test_request_is_structured_and_not_stored():
     seen = {}
     assert extractor(seen=seen)("ship it")["budget_usd"] == 45000
     body = seen["body"]
-    assert body["model"] == "gpt-6.2-sol" and body["store"] is False
+    assert body["model"] == "gpt-6-luna" and body["store"] is False
     assert body["text"]["format"]["type"] == "json_schema" and body["text"]["format"]["strict"]
     assert body["input"] == "<request>\nship it\n</request>"
 

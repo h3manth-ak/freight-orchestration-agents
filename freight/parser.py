@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field, ValidationError
 Extractor = Callable[[str], dict]
 
 MODEL = "claude-opus-5-6"   # override with FREIGHT_MODEL
-OPENAI_MODEL = "gpt-6.2-sol"   # override with FREIGHT_OPENAI_MODEL
+OPENAI_MODEL = "gpt-6-luna"   # see docs/model-selection.md; override with FREIGHT_OPENAI_MODEL
 
 PROMPT = """You turn a freight request into structured fields.
 
