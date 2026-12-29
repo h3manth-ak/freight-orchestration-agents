@@ -261,7 +261,7 @@ def test_a_cleared_match_carries_on_to_dispatch():
     assert "clear_match" in pause["allowed_actions"]
     out = graph.invoke(Command(resume={
         "action": "clear_match", "reviewer": "a", "reason": "different company",
-        "screening_ref": pause["provenance"]["screening"]}), config)
+        "clear_token": pause["clear_token"]}), config)
     assert out["status"] == "DISPATCHED"
 
 

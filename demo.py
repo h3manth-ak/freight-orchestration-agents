@@ -6,7 +6,7 @@
   python demo.py resume approve_override <quote_hash shown at the pause>
   python demo.py resume reroute budget_usd=50000      # also deadline_days=, mode=sea
   python demo.py resume retry_extraction               # after a model outage
-  python demo.py resume clear_match <screening ref> "<reason>"
+  python demo.py resume clear_match <clear_token> "<reason>"
   python demo.py resume terminate
 Run the two commands separately: state survives in checkpoints.sqlite.
 """
@@ -60,7 +60,7 @@ def decision_from(argv: list[str]) -> dict:
     if action == "approve_override" and len(rest) == 1:
         return {**decision, "quote_hash": rest[0]}   # what the operator saw
     if action == "clear_match" and len(rest) == 2:
-        return {**decision, "screening_ref": rest[0], "reason": rest[1]}
+        return {**decision, "clear_token": rest[0], "reason": rest[1]}
     if action == "reroute" and rest:
         updates, modes = {}, []
         for item in rest:

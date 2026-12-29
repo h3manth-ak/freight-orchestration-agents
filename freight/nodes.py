@@ -269,6 +269,12 @@ def financial_auditor(state: AgentState) -> dict:
 
 
 # ---- Node 5 ----------------------------------------------------------------
+def clear_token(state: AgentState) -> str:
+    """Ties a clearance to this request as well as to the screening result."""
+    seen = [state.get("request_id"), (state.get("screening") or {}).get("ref")]
+    return hashlib.sha256(json.dumps(seen).encode()).hexdigest()[:16]
+
+
 def screening_outage(state: AgentState) -> bool:
     codes = {v["code"] for v in state.get("violations") or []}
     return codes == {"SCREENING_UNAVAILABLE"}
@@ -298,7 +304,7 @@ def refused(code: str, detail: str) -> dict:
 def recorded(decision: dict) -> dict:
     """Keep only the fields we act on, at a bounded size."""
     return {k: str(decision[k])[:200]
-            for k in ("action", "reviewer", "reason", "quote_hash", "screening_ref")
+            for k in ("action", "reviewer", "reason", "quote_hash", "clear_token")
             if decision.get(k) is not None}
 
 
@@ -363,6 +369,7 @@ def review(state: AgentState) -> dict:
     decision = interrupt({
         "violations": state.get("violations") or [], "allowed_actions": actions,
         "recent_errors": recent_errors(state),
+        "clear_token": clear_token(state) if "clear_match" in actions else None,
         "shipment": state.get("shipment"), "raw_request": state.get("raw_request"),
         "projected_usd": state.get("total_cost_usd"), "quote_hash": state.get("quote_hash"),
         "provenance": {k: (state.get(k) or {}).get("ref")
@@ -385,8 +392,8 @@ def review(state: AgentState) -> dict:
     if action == "clear_match":
         screening = state.get("screening") or {}
         reason = decision.get("reason")
-        if decision.get("screening_ref") != screening.get("ref"):
-            return refused("STALE_APPROVAL", "screening_ref does not match the current result")
+        if decision.get("clear_token") != clear_token(state):
+            return refused("STALE_APPROVAL", "clear_token does not match the current result")
         if not isinstance(reason, str) or not reason.strip():
             return refused("INVALID_DECISION", "clearing a match needs a reason")
         hits = screening.get("hits") or []

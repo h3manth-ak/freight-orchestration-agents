@@ -183,7 +183,7 @@ before any screening, so its raw text may name a denied party; a reroute screens
 
 - An approval must carry the current `quote_hash`, which is unique to the request.
 - `clear_match` dismisses a *possible* match for this request only. It needs a reason and
-  the reference of the screening result the reviewer saw. A denial cannot be cleared.
+  the `clear_token` shown at the pause, which is tied to this request and its screening. A denial cannot be cleared.
 - The pause lists the recent failures for this request and why a decision was refused.
 - Accepted decisions, including old and new values from a reroute, are kept in `decisions`
   and written into the booking.
