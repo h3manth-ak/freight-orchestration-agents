@@ -8,6 +8,7 @@ from langchain_core.messages import AIMessage
 from langgraph.types import interrupt
 from pydantic import ValidationError
 
+from . import artifacts
 from .mcp_client import Customs, Routes, ToolFailure, call_tool, screen_parties
 from .parser import Extractor
 from .state import MAX_REROUTES, MAX_RETRIES, RESET, AgentState, Shipment
@@ -257,3 +258,24 @@ def human_override(state: AgentState) -> dict:
     if action == "terminate":
         return {"human_decision": decision, "status": "TERMINATED"}
     return replan(state, decision)
+
+
+# ---- terminal --------------------------------------------------------------
+def dispatch(state: AgentState) -> dict:
+    """Mock booking. Idempotent: one request and quote make at most one record."""
+    decision = state.get("human_decision") or {}
+    approved = (decision.get("action") == "approve_override"
+                and decision.get("quote_hash") == state.get("quote_hash"))
+    if not state.get("quote_hash") or not (state.get("route") == "dispatch_approved" or approved):
+        raise RuntimeError("refusing to dispatch without an approved quote")
+    dispatch_id = "DSP-" + state["quote_hash"]
+    ledger = artifacts.root() / "dispatch"
+    ledger.mkdir(exist_ok=True)
+    try:
+        with open(ledger / f"{dispatch_id}.json", "x") as record:   # x: never overwrite
+            json.dump({"shipment": state["shipment"], "total_usd": state["total_cost_usd"],
+                       "approval": decision or None}, record)
+    except FileExistsError:
+        pass   # a replay of this step
+    return {"status": "DISPATCHED", "dispatch_id": dispatch_id,
+            "messages": say(f"Dispatched {dispatch_id}")}
