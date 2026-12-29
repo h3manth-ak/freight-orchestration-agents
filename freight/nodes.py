@@ -26,13 +26,18 @@ _SEP = r"[\s#:=().\[\]\-\u2010-\u2015\u2212]*"
 _FIGURE = (r"(?!\.[0-9])(?!\s*(?:kg|kgs|kilos?|kilograms?|t|tonnes?|tons?|lbs?|pounds?|usd|"
            r"eur|dollars?|euros?|days?|weeks?|litres?|liters?|ltrs?|l|ml|gallons?|gal|m3|m\u00b3|"
            r"cbm|cubic|metric|mt|grams?|g)\b)")
-_WORDS = rf"(?:(?:numbers?|num|nos?|nr|code|id|is|are|s)(?![a-z]){_SEP})*"
-_ONE = r"[0-9]{4}(?:['\u2019]?s(?![a-z]))?(?![0-9a-z])"   # also the plural "3480s"
-_JOIN = (r"(?:[,;]\s*(?:and\b|or\b|plus\b|&)?|[/&+]|and\b(?:\s+also\b)?|or\b|plus\b|"
-         r"as\s+well\s+as\b)")
+_WORDS = (r"(?:(?:numbers?|num|nos?|nr|code|identification|id|is|are|s|or(?=\s+ID\b))"
+          rf"(?![a-z]){_SEP})*")
+# also the plural "3480s" and a packing instruction run on, "3480PI965"
+_ONE = r"[0-9]{4}(?:(?=PI[0-9])|(?:['\u2019]?s)?(?![0-9a-z]))"
+_NOTE = r"(?:\s*\([^()\n]{0,40}\))?"   # "3480 (lithium ion), 3090"
+_AND = r"(?:and\s*/\s*or|and|or|also|plus|as\s+well\s+as)\b"
+# every repeat needs a visible character, so a long run of spaces cannot backtrack
+_JOIN = rf"(?:[,;/&+(](?:\s*(?:{_AND}|&))*|{_AND}(?:\s*{_AND})*)"
 UN_NUMBER = re.compile(
-    rf"\bU\.?\s*N\.?(?:\s*/\s*(?:ID|NA)\b)?{_SEP}{_WORDS}"
-    rf"({_ONE}(?:\s*{_JOIN}\s*(?:UN\s*{_ONE}|{_ONE}{_FIGURE}))*)", re.IGNORECASE)
+    r"(?:(?:\b|(?<=[0-9]x))U\.?\s*N\.?|\bUnited\s+Nations\b)"   # "4xUN3480" too
+    rf"(?:\s*/\s*(?:ID|NA)\b)?{_SEP}{_WORDS}"
+    rf"({_ONE}(?:{_NOTE}\s*{_JOIN}\s*(?:UN\s*{_ONE}|{_ONE}{_FIGURE}))*)", re.IGNORECASE)
 
 
 # Mock corporate credit ledger: customer -> available credit (USD).

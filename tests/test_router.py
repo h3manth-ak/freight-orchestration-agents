@@ -1,4 +1,6 @@
 from freight.nodes import un_numbers
+import time
+
 import pytest
 
 from freight.nodes import MAX_REQUEST, make_router, un_numbers
@@ -98,6 +100,17 @@ def test_every_listed_un_number_is_caught(text):
     ("UN ID 3480", ["UN3480"]),
     ("12 drums of UN3480s", ["UN3480"]),
     ("UN3480 plus 3090", ["UN3090", "UN3480"]),
+    ("UN3480 (lithium ion), 3090 (lithium metal)", ["UN3090", "UN3480"]),
+    ("UN3480(PI965), 3090", ["UN3090", "UN3480"]),
+    ("UN3480 (and 3090)", ["UN3090", "UN3480"]),
+    ("UN3480 and/or 3090", ["UN3090", "UN3480"]),
+    ("UN3480, also 3090", ["UN3090", "UN3480"]),
+    ("UN3480, plus also 3090", ["UN3090", "UN3480"]),
+    ("UN or ID No. 3480", ["UN3480"]),
+    ("UN identification number 3480", ["UN3480"]),
+    ("United Nations number 3480", ["UN3480"]),
+    ("4xUN3480", ["UN3480"]),
+    ("UN3480PI965", ["UN3480"]),
     ("UN3480 as well as 3090", ["UN3090", "UN3480"]),
     ("UN3480,1263,500 kg", ["UN1263", "UN3480"]),
     ("UN 3480, and 1263", ["UN1263", "UN3480"]),
@@ -106,3 +119,12 @@ def test_every_listed_un_number_is_caught(text):
     ("UN numbers are 3480 and 1263", ["UN1263", "UN3480"])])
 def test_figures_after_a_un_number_are_not_un_numbers(text, found):
     assert un_numbers(text) == found
+
+
+@pytest.mark.parametrize("text", [
+    "UN3480," + " " * 100_000 + "x", "UN3480" + " " * 100_000 + "x",
+    "UN" + " " * 100_000 + "x", "UN3480" + " and" * 25_000 + " x"])
+def test_hostile_input_is_read_quickly(text):
+    began = time.perf_counter()
+    un_numbers(text)
+    assert time.perf_counter() - began < 1
