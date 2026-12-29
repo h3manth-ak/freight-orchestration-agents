@@ -55,3 +55,11 @@ def test_partial_screening_reply_is_refused(monkeypatch):
     monkeypatch.setattr(mcp_client, "call_tool", partial)
     with pytest.raises(ToolFailure):
         screen_parties(["Acme", "Volkov Arms Trading"])
+
+
+def test_store_failure_is_typed(tmp_path, monkeypatch):
+    (tmp_path / "file").write_text("")
+    monkeypatch.setenv("ARTIFACT_DIR", str(tmp_path / "file"))
+    with pytest.raises(ToolFailure) as caught:
+        call_tool("find_routes", ROUTE_ARGS, Routes)
+    assert caught.value.code == "ARTIFACT_STORE"

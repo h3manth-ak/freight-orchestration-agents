@@ -19,3 +19,9 @@ def test_tampering_is_detected():
     (artifacts.root() / ref.split(":")[1]).write_text('{"a": 2}')
     with pytest.raises(ValueError):
         artifacts.get(ref)
+
+
+@pytest.mark.parametrize("ref", ["abc", "sha256:../../etc/passwd", "sha256:" + "A" * 64])
+def test_malformed_refs_are_refused(ref):
+    with pytest.raises(ValueError):
+        artifacts.get(ref)

@@ -61,7 +61,10 @@ def call_tool(tool: str, args: dict, schema: type[T]) -> tuple[T, str]:
         raise ToolFailure("MCP_TRANSPORT", repr(exc)) from exc
     if result.is_error or result.structured_content is None:
         raise ToolFailure("MCP_TOOL_ERROR", str(result.content))
-    ref = artifacts.put(result.structured_content)
+    try:
+        ref = artifacts.put(result.structured_content)
+    except OSError as exc:
+        raise ToolFailure("ARTIFACT_STORE", repr(exc)) from exc
     try:
         return schema.model_validate(result.structured_content), ref
     except ValidationError as exc:
