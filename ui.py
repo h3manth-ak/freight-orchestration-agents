@@ -77,6 +77,7 @@ def make_extractor(flag):
 
 def run(payload, flag, fault=False):
     """Stream the graph, recording what every node wrote."""
+    st.session_state.failure = None
     trace, logs = st.session_state.trace, st.session_state.logs
     handler, root = Capture(logs), logging.getLogger()
     level = root.level
@@ -214,6 +215,11 @@ def main():
     snapshot = build_graph(saver()).get_state(config())
     values = plain(snapshot.values)
     pause = snapshot.interrupts[0].value if snapshot.interrupts else None
+    if snapshot.next and not pause:   # stopped mid-run by a click or an error
+        st.warning("The run stopped before it finished.")
+        if st.button("Continue the run", type="primary"):
+            run(None, flag)          # carries on from the last checkpoint
+            st.rerun()
     if values.get("status") == "ANSWERED":
         st.info(values["messages"][-1])
     st.graphviz_chart(diagram(st.session_state.trace, pause))

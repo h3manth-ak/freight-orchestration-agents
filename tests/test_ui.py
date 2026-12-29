@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 
 import demo
+from freight import nodes
 from freight.parser import NotARequest
 
 AppTest = pytest.importorskip("streamlit.testing.v1").AppTest
@@ -68,3 +69,24 @@ def test_your_own_question_is_read_by_the_model_and_answered(tmp_path, monkeypat
     click(app, "Run request")
     assert not app.exception and seen == ["Who is the president of America?"]
     assert app.info[0].value.startswith("I can only help with freight") and not app.warning
+
+
+def test_a_run_that_stopped_halfway_can_be_continued(tmp_path, monkeypatch):
+    monkeypatch.setenv("FREIGHT_UI_DIR", str(tmp_path / "ui"))
+    real, calls = nodes.dispatch, []
+
+    def fails_once(state):
+        calls.append(1)
+        if len(calls) == 1:
+            raise OSError("disk full")
+        return real(state)
+
+    monkeypatch.setattr(nodes, "dispatch", fails_once)
+    app = AppTest.from_file(APP, default_timeout=120).run()
+    click(app, "Run request")
+    app.radio[0].set_value("approve_override").run()
+    click(app, "Submit decision")
+    assert any("disk full" in e.value for e in app.error)
+    click(app, "Continue the run")
+    assert not app.exception and not app.error
+    assert app.success[0].value.startswith("Dispatched DSP-")
