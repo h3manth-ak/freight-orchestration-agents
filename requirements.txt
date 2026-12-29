@@ -5,4 +5,5 @@ openai>=3.76,<4
 langgraph-checkpoint-sqlite
 mcp>=2.4,<3
 langchain-core>=1,<2
+streamlit>=1.50,<2
 pytest

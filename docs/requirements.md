@@ -17,6 +17,7 @@ guardrails.
 | FR-6 | Check total cost against the corporate credit ledger and the customer budget |
 | FR-7 | On a constraint violation, pause, persist state and wait for a human |
 | FR-8 | Route after the audit to `dispatch_approved`, `trigger_mcp_schema_retry` or `interrupt_for_human_override` |
+| FR-9 | Accept a request typed by the user (CLI or web view); answer questions about the system and decline unrelated ones |
 
 ## Non-functional requirements
 | ID | Requirement |

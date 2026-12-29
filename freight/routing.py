@@ -3,6 +3,8 @@ from .state import AgentState, Route
 
 
 def after_router(state: AgentState) -> str:
+    if state.get("status") == "ANSWERED":
+        return "end"                     # not a freight request: nothing to do
     return "sanctions" if state.get("shipment") else "human"
 
 

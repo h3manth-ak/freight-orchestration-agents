@@ -1,5 +1,7 @@
 """MCP call boundary: call, validate, offload raw payload, return a projection."""
 import asyncio
+import logging
+import time
 from typing import Annotated, Literal, TypeVar
 
 from mcp import Client
@@ -7,6 +9,8 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from . import artifacts
 from .mcp_server import server
+
+log = logging.getLogger("freight.mcp")
 
 # In-memory MCP session by default. Point this at a URL or StdioServerParameters
 # to use a real server; nothing else changes.
@@ -61,8 +65,8 @@ async def _call(tool: str, args: dict):
         return await client.call_tool(tool, args)
 
 
-def call_tool(tool: str, args: dict, schema: type[T]) -> tuple[T, str]:
-    """Return (validated projection, artifact ref). Unknown fields are dropped."""
+def _checked_call(tool: str, args: dict, schema: type[T]) -> tuple[T, str]:
+    """Unknown fields are dropped."""
     try:
         result = asyncio.run(_call(tool, args))
     except Exception as exc:  # transport boundary: every failure becomes typed
@@ -81,6 +85,21 @@ def call_tool(tool: str, args: dict, schema: type[T]) -> tuple[T, str]:
     except ValidationError as exc:
         fields = ", ".join(".".join(map(str, e["loc"])) for e in exc.errors())
         raise ToolFailure("MCP_SCHEMA_MISMATCH", f"{ref} invalid fields: {fields}") from exc
+
+
+def call_tool(tool: str, args: dict, schema: type[T]) -> tuple[T, str]:
+    """Return (validated projection, artifact ref), logging the call."""
+    started = time.perf_counter()
+    log.info("call %s", tool, extra={"mcp": {"tool": tool, "args": args}})
+    try:
+        reply, ref = _checked_call(tool, args, schema)
+    except ToolFailure as exc:
+        log.warning("%s failed: %s", tool, exc.code, extra={"mcp": {
+            "tool": tool, "code": exc.code, "detail": exc.detail}})
+        raise
+    log.info("%s ok in %.0f ms", tool, (time.perf_counter() - started) * 1000,
+             extra={"mcp": {"tool": tool, "ref": ref}})
+    return reply, ref
 
 
 def screen_parties(names: list[str]) -> tuple[ScreenResult, str]:
