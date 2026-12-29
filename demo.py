@@ -4,6 +4,9 @@
   python demo.py start --openai        # free-form text read by OpenAI (billed)
   python demo.py start --claude        # free-form text read by Claude (billed)
   python demo.py resume approve_override <quote_hash shown at the pause>
+  python demo.py resume reroute budget_usd=50000      # also deadline_days=, mode=sea
+  python demo.py resume retry_extraction               # after a model outage
+  python demo.py resume clear_match <screening ref> "<reason>"
   python demo.py resume terminate
 Run the two commands separately: state survives in checkpoints.sqlite.
 """
@@ -48,6 +51,31 @@ def load_model_key(wanted: str, path: str = str(HERE / ".env")) -> None:
                 os.environ[name] = value.strip("\"'")
 
 
+def decision_from(argv: list[str]) -> dict:
+    """The arguments after `resume`, as the decision the graph expects."""
+    action, rest = (argv[0], argv[1:]) if argv else ("", [])
+    decision = {"action": action, "reviewer": "ops-manager"}
+    if action in ("terminate", "retry_extraction") and not rest:
+        return decision
+    if action == "approve_override" and len(rest) == 1:
+        return {**decision, "quote_hash": rest[0]}   # what the operator saw
+    if action == "clear_match" and len(rest) == 2:
+        return {**decision, "screening_ref": rest[0], "reason": rest[1]}
+    if action == "reroute" and rest:
+        updates, modes = {}, []
+        for item in rest:
+            name, _, value = item.partition("=")
+            if name == "mode" and value:
+                modes.append(value)
+            elif name in ("budget_usd", "deadline_days") and value.isdecimal():
+                updates[name] = int(value)
+            else:
+                sys.exit(__doc__)
+        return {**decision, "updates": updates,
+                **({"allowed_modes": modes} if modes else {})}
+    sys.exit(__doc__)
+
+
 def main(argv: list[str], database: str = str(HERE / "checkpoints.sqlite")) -> None:
     # the demo keeps its own mock ledger, so resetting it touches nothing else
     os.environ.setdefault("ARTIFACT_DIR", str(HERE / ".artifacts" / "demo"))
@@ -65,16 +93,11 @@ def main(argv: list[str], database: str = str(HERE / "checkpoints.sqlite")) -> N
             shutil.rmtree(artifacts.root() / "dispatch", ignore_errors=True)
             mcp_server.FAULTS["find_routes"] = 1          # show one schema retry
             out = graph.invoke({"raw_request": FREE_REQUEST if live else REQUEST}, CONFIG)
-        elif argv[:1] == ["resume"] and (
-                argv[1:] == ["terminate"]
-                or (len(argv) == 3 and argv[1] == "approve_override")):
-            snapshot = graph.get_state(CONFIG)
-            if not snapshot.interrupts:
+        elif argv[:1] == ["resume"]:
+            decision = decision_from(argv[1:])
+            if not graph.get_state(CONFIG).interrupts:
                 sys.exit("nothing is waiting for a decision; run: python demo.py start")
-            out = graph.invoke(Command(resume={
-                "action": argv[1], "reviewer": "ops-manager",
-                # what the operator saw, not whatever is current
-                "quote_hash": argv[2] if len(argv) == 3 else None}), CONFIG)
+            out = graph.invoke(Command(resume=decision), CONFIG)
         else:
             sys.exit(__doc__)
         for message in out["messages"]:

@@ -33,3 +33,17 @@ def test_only_the_requested_key_is_loaded(tmp_path, monkeypatch):
         monkeypatch.delenv(name)
     load_model_key("OPENAI_API_KEY", str(env))
     assert os.environ["OPENAI_API_KEY"] == "k" and "git_token" not in os.environ
+
+
+def test_a_reroute_from_the_command_line_dispatches(tmp_path, capsys):
+    database = str(tmp_path / "c.sqlite")
+    main(["start"], database)
+    main(["resume", "reroute", "budget_usd=50000"], database)
+    assert "status: DISPATCHED" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("args", [["reroute"], ["reroute", "consignee=X"],
+                                  ["reroute", "budget_usd=lots"], ["clear_match", "ref"]])
+def test_malformed_decisions_show_the_usage(tmp_path, args):
+    with pytest.raises(SystemExit):
+        main(["resume", *args], str(tmp_path / "c.sqlite"))
