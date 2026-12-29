@@ -20,14 +20,24 @@ from .parser import Extractor, UnidentifiedHazard
 from .state import MAX_REROUTES, MAX_RETRIES, RESET, AgentState, Shipment
 
 MAX_REQUEST = 4000   # characters; longer input is refused before any model sees it
-# UN3480, U.N. 3480, UNNo3480, "UN numbers 3480, 3090", with any dash or bracket
+# UN3480, U.N. 3480, UN/ID No. 3480, "UN number(s) 3480", UN3480s, "3480 plus 3090"
 _SEP = r"[\s#:=().\[\]\-\u2010-\u2015\u2212]*"
 # a listed number is not a UN number if it is plainly a weight, a price or a duration
 _FIGURE = (r"(?!\.[0-9])(?!\s*(?:kg|kgs|kilos?|kilograms?|t|tonnes?|tons?|lbs?|pounds?|usd|"
-           r"eur|dollars?|euros?|days?|weeks?)\b)")
+           r"eur|dollars?|euros?|days?|weeks?|litres?|liters?|ltrs?|l|ml|gallons?|gal|m3|m\u00b3|"
+           r"cbm|cubic|metric|mt|grams?|g)\b)")
+_WORDS = (r"(?:(?:numbers?|num|nos?|nr|code|identification|id|is|are|s|or(?=\s+ID\b))"
+          rf"(?![a-z]){_SEP})*")
+# also the plural "3480s" and a packing instruction run on, "3480PI965"
+_ONE = r"[0-9]{4}(?:(?=PI[0-9])|(?:['\u2019]?s)?(?![0-9a-z]))"
+_NOTE = r"(?:\s*\([^()\n]{0,40}\))?"   # "3480 (lithium ion), 3090"
+_AND = r"(?:and\s*/\s*or|and|or|also|plus|as\s+well\s+as)\b"
+# every repeat needs a visible character, so a long run of spaces cannot backtrack
+_JOIN = rf"(?:[,;/&+(](?:\s*(?:{_AND}|&))*|{_AND}(?:\s*{_AND})*)"
 UN_NUMBER = re.compile(
-    rf"\bU\.?\s*N\.?{_SEP}(?:(?:numbers?|num|nos?|nr|code)(?![a-z]){_SEP}(?:(?:is|are)\b{_SEP})?)?"
-    r"([0-9]{4}(?:\s*(?:[,;]\s*(?:and\b|or\b|&)?|[/&+]|and\b|or\b)\s*(?:UN\s*[0-9]{4}|[0-9]{4}\b" + _FIGURE + r"))*)\b", re.IGNORECASE)
+    r"(?:(?:\b|(?<=[0-9]x))U\.?\s*N\.?|\bUnited\s+Nations\b)"   # "4xUN3480" too
+    rf"(?:\s*/\s*(?:ID|NA)\b)?{_SEP}{_WORDS}"
+    rf"({_ONE}(?:{_NOTE}\s*{_JOIN}\s*(?:UN\s*{_ONE}|{_ONE}{_FIGURE}))*)", re.IGNORECASE)
 
 
 # Mock corporate credit ledger: customer -> available credit (USD).
@@ -44,7 +54,7 @@ def fresh_request() -> dict:
     return {"request_id": uuid.uuid4().hex, "screening": None, "logistics": None, "compliance": None, "status": None,
             "dispatch_id": None, "total_cost_usd": None, "quote_hash": None,
             "human_decision": None, "reroute_count": 0, "allowed_modes": [],
-            "cleared_parties": [], "decisions": [],
+            "cleared_parties": [], "decisions": [], "refusal": None,
             "hazmat_required": False,
             "route": None, "retry_counts": {RESET: 1}}
 
@@ -125,7 +135,10 @@ def make_router(extract: Extractor):
         except UnidentifiedHazard as exc:
             return {**reject("HAZMAT_UNRESOLVED", str(exc), text), "hazmat_required": True}
         except Exception as exc:   # model or parser boundary: fail to a human
-            return reject("EXTRACTION_FAILED", f"{type(exc).__name__}: {exc}", text)
+            # only a model can succeed on a second try
+            code = ("INVALID_REQUEST" if getattr(extract, "deterministic", False)
+                    else "EXTRACTION_FAILED")
+            return reject(code, f"{type(exc).__name__}: {exc}", text)
         # whoever extracted it, every UN number in the text must be accounted for
         declared = un_numbers(text)
         if set(declared) - {shipment.hazmat_un_number}:
@@ -297,8 +310,8 @@ def allowed_actions(state: AgentState) -> list[str]:
 
 def refused(code: str, detail: str) -> dict:
     """Record why a decision was not accepted; the graph then pauses again."""
-    return {"human_decision": None,
-            "errors": [{"node": "human", "code": code, "detail": detail, "attempt": 1}]}
+    error = {"node": "human", "code": code, "detail": detail[:200], "attempt": 1}
+    return {"human_decision": None, "refusal": error, "errors": [dict(error)]}
 
 
 def recorded(decision: dict) -> dict:
@@ -357,10 +370,16 @@ def human_override(state: AgentState) -> dict:
 
 
 def recent_errors(state: AgentState) -> list:
-    """Why this request failed, or why the last decision was refused."""
+    """What is still wrong: failures not since recovered from, and the last refusal."""
+    # a counter means it failed under the current plan: a reroute resets them
+    counts = state.get("retry_counts") or {}
+    failing = {n for n in ("logistics", "compliance") if counts.get(n) and not state.get(n)}
+    if (state.get("screening") or {}).get("status") == "UNKNOWN":
+        failing.add("sanctions")
     mine = [e for e in state.get("errors") or []
-            if e.get("request_id") == state.get("request_id")]
-    return [{k: e[k] for k in ("node", "code", "detail")} for e in mine[-3:]]
+            if e.get("request_id") == state.get("request_id") and e["node"] in failing]
+    refusal = [state["refusal"]] if state.get("refusal") else []
+    return [{k: e[k] for k in ("node", "code", "detail")} for e in mine[-3:] + refusal]
 
 
 def review(state: AgentState) -> dict:
@@ -383,12 +402,14 @@ def review(state: AgentState) -> dict:
     if action == "approve_override":
         if decision.get("quote_hash") != state.get("quote_hash"):
             return refused("STALE_APPROVAL", "approval does not match the current quote")
-        return {"human_decision": recorded(decision), "decisions": history(state, decision)}
+        return {"human_decision": recorded(decision), "refusal": None,
+                "decisions": history(state, decision)}
     if action == "terminate":
-        return {"human_decision": recorded(decision), "status": "TERMINATED",
+        return {"human_decision": recorded(decision), "status": "TERMINATED", "refusal": None,
                 "decisions": history(state, decision)}
     if action == "retry_extraction":   # the request text is still in state
-        return {"human_decision": recorded(decision), "decisions": history(state, decision)}
+        return {"human_decision": recorded(decision), "refusal": None,
+                "decisions": history(state, decision)}
     if action == "clear_match":
         screening = state.get("screening") or {}
         reason = decision.get("reason")
@@ -397,7 +418,7 @@ def review(state: AgentState) -> dict:
         if not isinstance(reason, str) or not reason.strip():
             return refused("INVALID_DECISION", "clearing a match needs a reason")
         hits = screening.get("hits") or []
-        return {"human_decision": recorded(decision), "violations": [],
+        return {"human_decision": recorded(decision), "violations": [], "refusal": None,
                 "cleared_parties": [*(state.get("cleared_parties") or []), *hits],
                 "decisions": history(state, decision, cleared=hits)}
     return replan(state, decision)
@@ -442,7 +463,7 @@ def dispatch(state: AgentState) -> dict:
                            "lane": (state.get("logistics") or {}).get("lane"),
                            **{k: customs.get(k) for k in
                               ("duty_usd", "hazmat_surcharge_usd", "documents")},
-                           "approval": decision or None, "screening_ref": screening_ref,
+                           "approval": decision if approved else None, "screening_ref": screening_ref,
                            "decisions": state.get("decisions") or []}, record)
             os.link(temp, record_path)
         except FileExistsError:

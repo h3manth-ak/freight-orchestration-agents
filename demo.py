@@ -1,11 +1,11 @@
 """Over-budget hazmat shipment: run to the pause, then resume with a decision.
 
-  python demo.py start                 # offline parser, no key needed
-  python demo.py start --openai        # free-form text read by OpenAI (billed)
-  python demo.py start --claude        # free-form text read by Claude (billed)
+  python demo.py start                 # natural-language request read by OpenAI (billed)
+  python demo.py start --claude        # the same, read by Claude (billed)
+  python demo.py start --offline       # no key: a structured request and a fixed parser
   python demo.py resume approve_override <quote_hash shown at the pause>
-  python demo.py resume reroute budget_usd=50000      # also deadline_days=, mode=sea
-  python demo.py resume retry_extraction --openai      # after a model outage (or --claude)
+  python demo.py resume reroute budget_usd=50000      # also deadline_days=, mode=sea|any
+  python demo.py resume retry_extraction               # after a model outage (or --claude)
   python demo.py resume clear_match <clear_token> "<reason>"
   python demo.py resume terminate
 Run the two commands separately: state survives in checkpoints.sqlite.
@@ -64,6 +64,11 @@ def decision_from(argv: list[str]) -> dict:
         return {**decision, "clear_token": rest[0], "reason": rest[1]}
     if action == "reroute" and rest:
         updates, modes = {}, []
+        if "mode=any" in rest:   # lift an earlier restriction
+            if sum(item.startswith("mode=") for item in rest) > 1:
+                sys.exit(__doc__)
+            rest = [item for item in rest if item != "mode=any"]
+            decision["allowed_modes"] = []
         for item in rest:
             name, _, value = item.partition("=")
             if name == "mode" and value:
@@ -80,18 +85,21 @@ def decision_from(argv: list[str]) -> dict:
 def main(argv: list[str], database: str = str(HERE / "checkpoints.sqlite")) -> None:
     # the demo keeps its own mock ledger, so resetting it touches nothing else
     os.environ["ARTIFACT_DIR"] = str(DEMO_DIR)
-    model = argv[-1] if argv and argv[-1] in MODELS else None
-    if model:
+    flag = argv[-1] if argv and argv[-1] in (*MODELS, "--offline") else None
+    if flag:
         argv = argv[:-1]
-    # only `start` and a retried extraction read text, so only they take a model
-    if model and argv not in (["start"], ["resume", "retry_extraction"]):
+    # only `start` and a retried extraction read text, so only they take a flag
+    reads_text = argv in (["start"], ["resume", "retry_extraction"])
+    if flag and (not reads_text or flag == "--offline" and argv != ["start"]):
         sys.exit(__doc__)
-    if argv == ["resume", "retry_extraction"] and not model:
-        sys.exit(__doc__)   # the offline parser cannot read what a model was given
+    model = (flag or "--openai") if reads_text and flag != "--offline" else None
     extract = rule_extractor
     if model:
         factory, key = MODELS[model]
         load_model_key(key)
+        if key == "OPENAI_API_KEY" and not os.environ.get(key):
+            sys.exit("OPENAI_API_KEY is not set: add it to .env, or run "
+                     "python demo.py start --offline")
         extract = factory()
     with SqliteSaver.from_conn_string(database) as saver:
         graph = build_graph(saver, extract)
@@ -100,7 +108,9 @@ def main(argv: list[str], database: str = str(HERE / "checkpoints.sqlite")) -> N
             # mock bookings use up credit, so each demo starts with an empty ledger
             shutil.rmtree(artifacts.root() / "dispatch", ignore_errors=True)
             mcp_server.FAULTS["find_routes"] = 1          # show one schema retry
-            out = graph.invoke({"raw_request": FREE_REQUEST if model else REQUEST}, CONFIG)
+            request = FREE_REQUEST if model else REQUEST
+            print("request:", request)
+            out = graph.invoke({"raw_request": request}, CONFIG)
         elif argv[:1] == ["resume"]:
             decision = decision_from(argv[1:])
             if not graph.get_state(CONFIG).interrupts:

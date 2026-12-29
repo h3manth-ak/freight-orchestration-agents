@@ -91,3 +91,9 @@ def test_record_describes_the_booking():
     assert record["lane"]["mode"] == "sea" and record["duty_usd"] == 2
     assert record["documents"] == ["dangerous_goods_declaration"]
     assert record["decisions"] == state["decisions"]
+
+
+def test_only_an_approval_is_recorded_as_one():
+    state = {**STATE, "human_decision": {"action": "reroute", "reviewer": "a"}}
+    path = artifacts.root() / "dispatch" / f"{dispatch(state)['dispatch_id']}.json"
+    assert json.loads(path.read_text())["approval"] is None

@@ -17,8 +17,9 @@ Only Node 1 calls a model, through the `Extractor` seam in
   share one prompt, schema and set of rules. Every value may be left empty, so a missing
   one reaches a human instead of being invented. Refusals, cut-off replies and dangerous
   goods without a UN number also go to a human.
-- `rule_extractor`, the default, reads `key: value;` text offline, so tests and the basic
-  demo need no key.
+- `rule_extractor` reads structured `key: value;` text offline, for the tests and for
+  `demo.py start --offline`. The demo uses OpenAI by default; `build_graph` takes the
+  extractor as an argument.
 
 The OpenAI path has been run against the live API. The Claude path is tested only against a
 fake HTTP transport. Every other node is deterministic. Extracted figures (budget, value,
@@ -95,6 +96,7 @@ class AgentState(TypedDict, total=False):
     reroute_count: int
     allowed_modes: list[str]
     human_decision: dict | None
+    refusal: dict | None
     decisions: list[dict]
     cleared_parties: list[str]
     status: str
@@ -189,8 +191,9 @@ before any screening, so its raw text may name a denied party; a reroute screens
   and written into the booking.
 - On a parsed shipment a reroute may change only budget, deadline and transport modes.
   It is screened again and re-quoted.
-- A UN number in the request (`UN1234`, `U.N. 1234`, `UN No 1234`, `UN numbers 1234, 5678`
-  and similar) cannot be dropped by completing the request by hand.
+- A UN number written in the request (`UN1234`, `UN/ID No. 1234`, `UN numbers 1234 plus
+  5678` and similar) must be accounted for, whatever read the request. This pattern check
+  is a backstop for a model mistake, not the reader, and cannot cover every wording.
 - A screening outage can be retried with `reroute` without using up the reroute limit.
 - An override is screened once more before booking.
 - The node has no side effects before `interrupt()`, because it re-runs on resume.
@@ -250,13 +253,14 @@ the client connects to it in memory; `mcp_client.TARGET` can be a URL or stdio p
 ## 9. Known limitations
 
 **Input and extraction**
-- Free-form text needs a model extractor, which sends the request to an external API.
+- Free-form text needs a model, so the default demo needs a key and sends the request to
+  an external API.
 - Listing every named party and reading figures correctly depends on the model, and only a
   small [smoke test](model-selection.md) measures it.
 - Hazmat is detected from written UN numbers only. A description without a number is
   missed, and text such as "UN 2030" is wrongly read as one (which stops for a human).
 - One UN number per shipment. A request with two can only be terminated.
-- A figure after a UN number is skipped only when it carries a weight, money or time unit.
+- A figure after a UN number is skipped only when it carries a weight, volume, money or time unit.
   Other bare four-digit numbers in a list are treated as UN numbers.
 - Dangerous goods handling is minimal: a surcharge, a lane flag and a declaration check.
   There are no hazard classes, packing groups, segregation or per-mode rules.
