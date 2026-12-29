@@ -31,10 +31,20 @@ def test_counts_reset():
     assert add_counts({"logistics": 3}, {RESET: 1}) == {}
 
 
-@pytest.mark.parametrize("field,value", [("origin", "usa"), ("weight_kg", 0),
-                                         ("budget_usd", -1), ("hazmat_un_number", "3480")])
+GOOD = dict(customer_id="C", shipper="S", consignee="R", origin="US", destination="DE",
+            cargo="x", weight_kg=1, cargo_value_usd=1, budget_usd=1, deadline_days=1)
+
+
+def test_valid_shipment_is_accepted_and_trimmed():
+    s = Shipment(**{**GOOD, "customer_id": " C-1 ", "hazmat_un_number": "UN3480"})
+    assert s.customer_id == "C-1" and s.hazmat_un_number == "UN3480"
+
+
+@pytest.mark.parametrize("field,value", [
+    ("origin", "usa"), ("destination", "D"), ("weight_kg", 0), ("budget_usd", -1),
+    ("hazmat_un_number", "3480"), ("hazmat_un", "UN3480"), ("consignee", "   "),
+    ("cargo_value_usd", 10**20), ("budget_usd", True)])
 def test_shipment_rejects_bad_values(field, value):
-    good = dict(customer_id="C", shipper="S", consignee="R", origin="US", destination="DE",
-                cargo="x", weight_kg=1, cargo_value_usd=1, budget_usd=1, deadline_days=1)
-    with pytest.raises(ValidationError):
-        Shipment(**{**good, field: value})
+    with pytest.raises(ValidationError) as caught:
+        Shipment(**{**GOOD, field: value})
+    assert caught.value.errors()[0]["loc"] == (field,)

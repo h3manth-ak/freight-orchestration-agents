@@ -3,7 +3,7 @@ from typing import Annotated, Literal, TypedDict
 
 from langchain_core.messages import AnyMessage
 from langgraph.graph.message import add_messages
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 MAX_MESSAGES = 12   # rolling window of conversational context
 MAX_ERRORS = 10     # rolling window of error history
@@ -32,17 +32,28 @@ def add_counts(old: dict, new: dict) -> dict:
 # ---- structured payloads --------------------------------------------------
 class Shipment(BaseModel):
     """Node 1 output. Whatever produces it (LLM or rules), it must validate."""
-    customer_id: str = Field(min_length=1)
-    shipper: str = Field(min_length=1)
-    consignee: str = Field(min_length=1)
+    # forbid: a mistyped "hazmat_un" must fail, not ship as non-hazardous cargo.
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    customer_id: str = Field(min_length=1, max_length=200)
+    shipper: str = Field(min_length=1, max_length=200)
+    consignee: str = Field(min_length=1, max_length=200)
     origin: str = Field(pattern=r"^[A-Z]{2}$")
     destination: str = Field(pattern=r"^[A-Z]{2}$")
-    cargo: str = Field(min_length=1)
-    weight_kg: int = Field(gt=0)
-    cargo_value_usd: int = Field(gt=0)
-    budget_usd: int = Field(gt=0)
-    deadline_days: int = Field(gt=0)
-    hazmat_un_number: str | None = Field(default=None, pattern=r"^UN\d{4}$")
+    cargo: str = Field(min_length=1, max_length=200)
+    weight_kg: int = Field(gt=0, le=100_000_000)
+    cargo_value_usd: int = Field(gt=0, le=10_000_000_000)
+    budget_usd: int = Field(gt=0, le=10_000_000_000)
+    deadline_days: int = Field(gt=0, le=3650)
+    hazmat_un_number: str | None = Field(default=None, pattern=r"^UN[0-9]{4}$")
+
+    @field_validator("weight_kg", "cargo_value_usd", "budget_usd", "deadline_days",
+                     mode="before")
+    @classmethod
+    def not_a_boolean(cls, value):
+        if isinstance(value, bool):   # True would otherwise become 1
+            raise ValueError("expected a number, not a boolean")
+        return value
 
 
 class ErrorRecord(TypedDict):
