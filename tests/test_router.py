@@ -76,6 +76,7 @@ def test_awkward_un_spellings_are_caught(spelling):
     assert un_numbers(f"batteries {spelling} on pallets") == ["UN3480"]
 
 
-@pytest.mark.parametrize("text", ["UN 3480, 3090", "UN3480/UN3090", "UN 3480 & 3090"])
+@pytest.mark.parametrize("text", ["UN 3480, 3090", "UN3480/UN3090", "UN 3480 & 3090",
+                                  "UN numbers 3480 and 3090", "UN3480 + 3090", "UN3480; 3090"])
 def test_every_listed_un_number_is_caught(text):
     assert un_numbers(text) == ["UN3090", "UN3480"]

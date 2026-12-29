@@ -22,7 +22,7 @@ MAX_REQUEST = 4000   # characters; longer input is refused before any model sees
 _SEP = r"[\s#:().\[\]\-\u2010-\u2015\u2212]*"
 UN_NUMBER = re.compile(
     rf"\bU\.?\s*N\.?{_SEP}(?:(?:numbers?|num|nos?|nr)(?![a-z]){_SEP})?"
-    r"([0-9]{4}(?:\s*[,/&]\s*(?:UN\s*)?[0-9]{4})*)\b", re.IGNORECASE)
+    r"([0-9]{4}(?:\s*(?:[,/&+;]|and\b|or\b)\s*(?:UN\s*)?[0-9]{4})*)\b", re.IGNORECASE)
 
 
 # Mock corporate credit ledger: customer -> available credit (USD).
