@@ -1,0 +1,105 @@
+"""AgentState: the only data that is checkpointed between nodes."""
+from typing import Annotated, Literal, TypedDict
+
+from langchain_core.messages import AnyMessage
+from langgraph.graph.message import add_messages
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+MAX_MESSAGES = 12   # rolling window of conversational context
+MAX_ERRORS = 10     # rolling window of error history
+MAX_DETAIL = 200    # characters kept per error
+MAX_RETRIES = 3     # per MCP-backed node
+MAX_REROUTES = 2    # human-initiated replans per thread
+RESET = "__reset__"
+
+
+# ---- reducers -------------------------------------------------------------
+def bounded_messages(old: list, new: list) -> list:
+    """add_messages semantics (id-based upsert/delete), then keep a window."""
+    return add_messages(old, new)[-MAX_MESSAGES:]
+
+
+def bounded_errors(old: list, new: list) -> list:
+    capped = [{**e, "detail": e["detail"][:MAX_DETAIL]} for e in new]
+    return (old + capped)[-MAX_ERRORS:]
+
+
+def add_counts(old: dict, new: dict) -> dict:
+    """Adds increments, so parallel branches can write in the same superstep.
+
+    An update containing RESET clears every counter, so only a node that runs
+    alone may send it.
+    """
+    if RESET in new:
+        return {}
+    return {k: old.get(k, 0) + new.get(k, 0) for k in old.keys() | new.keys()}
+
+
+# ---- structured payloads --------------------------------------------------
+class Shipment(BaseModel):
+    """Node 1 output. Whatever produces it (LLM or rules), it must validate."""
+    # forbid: a mistyped "hazmat_un" must fail, not ship as non-hazardous cargo.
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    customer_id: str = Field(min_length=1, max_length=200)
+    shipper: str = Field(min_length=1, max_length=200)
+    consignee: str = Field(min_length=1, max_length=200)
+    origin: str = Field(pattern=r"^[A-Z]{2}$")
+    destination: str = Field(pattern=r"^[A-Z]{2}$")
+    cargo: str = Field(min_length=1, max_length=200)
+    weight_kg: int = Field(gt=0, le=100_000_000)
+    cargo_value_usd: int = Field(gt=0, le=10_000_000_000)
+    budget_usd: int = Field(gt=0, le=10_000_000_000)
+    deadline_days: int = Field(gt=0, le=3650)
+    hazmat_un_number: str | None = Field(default=None, pattern=r"^UN[0-9]{4}$")
+
+    @field_validator("weight_kg", "cargo_value_usd", "budget_usd", "deadline_days",
+                     mode="before")
+    @classmethod
+    def not_a_boolean(cls, value):
+        if isinstance(value, bool):   # True would otherwise become 1
+            raise ValueError("expected a number, not a boolean")
+        return value
+
+
+class ErrorRecord(TypedDict):
+    node: str
+    code: str
+    detail: str   # truncated; never a raw payload or stack trace
+    attempt: int
+
+
+class Violation(TypedDict):
+    code: str
+    detail: str
+    waivable: bool   # may a human approve past it?
+
+
+Route = Literal["dispatch_approved", "trigger_mcp_schema_retry", "interrupt_for_human_override"]
+
+
+class AgentState(TypedDict, total=False):
+    # conversation
+    messages: Annotated[list[AnyMessage], bounded_messages]
+    raw_request: str                  # cleared by Node 1 once parsed
+    # Node 1
+    shipment: dict | None             # Shipment.model_dump()
+    # Node 2
+    screening: dict | None            # {"status", "hits", "ref"}
+    # Nodes 3A / 3B: one writer each, so no reducer is needed
+    logistics: dict | None            # compact projection + artifact ref
+    compliance: dict | None
+    # Node 4
+    violations: list[Violation]
+    total_cost_usd: int | None
+    quote_hash: str | None            # binds an approval to exact figures
+    route: Route
+    # control
+    retry_counts: Annotated[dict[str, int], add_counts]
+    errors: Annotated[list[ErrorRecord], bounded_errors]
+    reroute_count: int
+    allowed_modes: list[str]
+    # Node 5 / terminal
+    human_decision: dict | None
+    status: str                       # DISPATCHED | TERMINATED | BLOCKED_SANCTIONS
+    dispatch_id: str | None
