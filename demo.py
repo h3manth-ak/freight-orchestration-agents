@@ -1,6 +1,7 @@
 """Over-budget hazmat shipment: run to the pause, then resume with a decision.
 
   python demo.py start                 # natural-language request read by OpenAI (billed)
+  python demo.py start "<your request or question>"
   python demo.py start --claude        # the same, read by Claude (billed)
   python demo.py start --offline       # no key: a structured request and a fixed parser
   python demo.py resume approve_override <quote_hash shown at the pause>
@@ -89,8 +90,9 @@ def main(argv: list[str], database: str = str(HERE / "checkpoints.sqlite")) -> N
     if flag:
         argv = argv[:-1]
     # only `start` and a retried extraction read text, so only they take a flag
-    reads_text = argv in (["start"], ["resume", "retry_extraction"])
-    if flag and (not reads_text or flag == "--offline" and argv != ["start"]):
+    starting = argv[:1] == ["start"] and len(argv) <= 2
+    reads_text = starting or argv == ["resume", "retry_extraction"]
+    if flag and (not reads_text or flag == "--offline" and not starting):
         sys.exit(__doc__)
     model = (flag or "--openai") if reads_text and flag != "--offline" else None
     extract = rule_extractor
@@ -103,12 +105,14 @@ def main(argv: list[str], database: str = str(HERE / "checkpoints.sqlite")) -> N
         extract = factory()
     with SqliteSaver.from_conn_string(database) as saver:
         graph = build_graph(saver, extract)
-        if argv == ["start"]:
+        if starting:
             saver.delete_thread("demo-1")
             # mock bookings use up credit, so each demo starts with an empty ledger
             shutil.rmtree(artifacts.root() / "dispatch", ignore_errors=True)
-            mcp_server.FAULTS["find_routes"] = 1          # show one schema retry
-            request = FREE_REQUEST if model else REQUEST
+            default = FREE_REQUEST if model else REQUEST
+            request = argv[1] if len(argv) == 2 else default
+            if request == default:
+                mcp_server.FAULTS["find_routes"] = 1      # show one schema retry
             print("request:", request)
             out = graph.invoke({"raw_request": request}, CONFIG)
         elif argv[:1] == ["resume"]:

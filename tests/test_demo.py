@@ -105,3 +105,10 @@ def test_a_missing_key_says_how_to_run_offline(tmp_path, monkeypatch):
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     with pytest.raises(SystemExit, match="--offline"):
         main(["start"], str(tmp_path / "c.sqlite"))
+
+
+def test_your_own_request_replaces_the_default(tmp_path, capsys):
+    mine = demo.REQUEST.replace("45000", "50000")
+    main(["start", mine, "--offline"], str(tmp_path / "c.sqlite"))
+    out = capsys.readouterr().out
+    assert mine in out and "status: DISPATCHED" in out and "MCP_SCHEMA" not in out
