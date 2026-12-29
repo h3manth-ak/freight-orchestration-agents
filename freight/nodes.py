@@ -4,7 +4,7 @@ import re
 from langchain_core.messages import AIMessage
 from pydantic import ValidationError
 
-from .mcp_client import ToolFailure, screen_parties
+from .mcp_client import Routes, ToolFailure, call_tool, screen_parties
 from .parser import Extractor
 from .state import MAX_RETRIES, AgentState, Shipment
 
@@ -18,6 +18,12 @@ def say(text: str) -> list:
 
 def violation(code: str, detail: str, waivable: bool = False) -> dict:
     return {"code": code, "detail": detail[:200], "waivable": waivable}
+
+
+def failure(node: str, exc: ToolFailure, state: AgentState) -> dict:
+    attempt = state.get("retry_counts", {}).get(node, 0) + 1
+    return {"retry_counts": {node: 1},
+            "errors": [{"node": node, "code": exc.code, "detail": exc.detail, "attempt": attempt}]}
 
 
 # ---- Node 1 ----------------------------------------------------------------
@@ -80,3 +86,25 @@ def sanctions_agent(state: AgentState) -> dict:
     if status == "DENIED":
         update["status"] = "BLOCKED_SANCTIONS"
     return update
+
+
+# ---- Node 3A ---------------------------------------------------------------
+def logistics_agent(state: AgentState) -> dict:
+    if state.get("logistics"):       # already succeeded: retries do not redo it
+        return {}
+    s = state["shipment"]
+    try:
+        routes, ref = call_tool("find_routes", {
+            "origin": s["origin"], "destination": s["destination"],
+            "weight_kg": s["weight_kg"], "hazmat": bool(s["hazmat_un_number"])}, Routes)
+    except ToolFailure as exc:
+        return failure("logistics", exc, state)
+
+    allowed = state.get("allowed_modes") or []
+    lanes = [ln for ln in routes.lanes if not allowed or ln.mode in allowed]
+    in_time = [ln for ln in lanes if ln.transit_days <= s["deadline_days"]]
+    # cheapest lane that meets the deadline; else the cheapest, for the auditor to flag
+    best = min(in_time or lanes, key=lambda ln: (ln.cost_usd, ln.transit_days), default=None)
+    return {"logistics": {"lane": best.model_dump() if best else None,
+                          "options": len(lanes), "ref": ref},
+            "messages": say(f"Lane: {best.lane_id if best else 'none'}")}
