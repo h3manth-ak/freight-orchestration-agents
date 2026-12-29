@@ -56,6 +56,8 @@ class Draft(BaseModel):
 
 
 def wrap_request(text: str) -> str:
+    # a sender must not be able to close the data block and pose as instructions
+    text = re.sub(r"<\s*/?\s*request\b[^>]*>?", " ", text, flags=re.IGNORECASE)
     return f"<request>\n{text}\n</request>"
 
 
