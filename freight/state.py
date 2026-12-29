@@ -121,5 +121,7 @@ class AgentState(TypedDict, total=False):
     allowed_modes: list[str]
     # Node 5 / terminal
     human_decision: dict | None       # last accepted decision
+    decisions: list[dict]             # every accepted decision, with what it changed
+    cleared_parties: list[str]        # possible matches a reviewer cleared
     status: str                       # DISPATCHED | TERMINATED | BLOCKED_SANCTIONS
     dispatch_id: str | None

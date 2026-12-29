@@ -42,6 +42,7 @@ def fresh_request() -> dict:
     return {"request_id": uuid.uuid4().hex, "screening": None, "logistics": None, "compliance": None, "status": None,
             "dispatch_id": None, "total_cost_usd": None, "quote_hash": None,
             "human_decision": None, "reroute_count": 0, "allowed_modes": [],
+            "cleared_parties": [], "decisions": [],
             "hazmat_required": False,
             "route": None, "retry_counts": {RESET: 1}}
 
@@ -141,9 +142,13 @@ def sanctions_agent(state: AgentState) -> dict:
         return {"errors": errors, "screening": {"status": "UNKNOWN"},
                 "violations": [violation("SCREENING_UNAVAILABLE", "sanctions tool failed")]}
 
-    verdicts = {h.verdict for h in result.results}
+    # a reviewer may have cleared a possible match; a denial can never be cleared
+    cleared = state.get("cleared_parties") or []
+    open_hits = [h for h in result.results
+                 if h.verdict == "DENIED" or h.verdict == "REVIEW" and h.name not in cleared]
+    verdicts = {h.verdict for h in open_hits}
     status = "DENIED" if "DENIED" in verdicts else "REVIEW" if "REVIEW" in verdicts else "CLEAR"
-    hits = [h.name for h in result.results if h.verdict != "CLEAR"]
+    hits = [h.name for h in open_hits]
     update: dict = {"errors": errors, "violations": [],   # replaces any earlier finding
                     "screening": {"status": status, "hits": hits, "ref": ref},
                     "messages": say(f"Sanctions screening: {status}")}
@@ -254,6 +259,8 @@ def allowed_actions(state: AgentState) -> list[str]:
         actions.append("reroute")
     if violations and all(v["waivable"] for v in violations):
         actions.append("approve_override")
+    if {v["code"] for v in violations} == {"SANCTIONS_REVIEW"}:
+        actions.append("clear_match")
     return actions
 
 
@@ -265,8 +272,14 @@ def refused(code: str, detail: str) -> dict:
 
 def recorded(decision: dict) -> dict:
     """Keep only the fields we act on, at a bounded size."""
-    return {k: str(decision[k])[:200] for k in ("action", "reviewer", "quote_hash")
+    return {k: str(decision[k])[:200]
+            for k in ("action", "reviewer", "reason", "quote_hash", "screening_ref")
             if decision.get(k) is not None}
+
+
+def history(state: AgentState, decision: dict, **details) -> list:
+    """Accepted decisions for this request, newest last."""
+    return [*(state.get("decisions") or []), {**recorded(decision), **details}][-10:]
 
 
 def replan(state: AgentState, decision: dict) -> dict:
@@ -292,7 +305,13 @@ def replan(state: AgentState, decision: dict) -> dict:
         return refused("HAZMAT_UNRESOLVED", f"request mentions {declared}")
     if state.get("hazmat_required") and not shipment.hazmat_un_number:
         return refused("HAZMAT_UNRESOLVED", "a UN number is required for this cargo")
+    before = {**(current or {}), "allowed_modes": state.get("allowed_modes") or []}
+    after = {**shipment.model_dump(), "allowed_modes": modes}
+    changes = {k: [before.get(k), after[k]] for k in [*updates, "allowed_modes"]
+               if before.get(k) != after.get(k)}
     return {**fresh_request(), "request_id": state.get("request_id"),
+            "cleared_parties": state.get("cleared_parties") or [],
+            "decisions": history(state, decision, changes=changes),
             "human_decision": recorded(decision), "shipment": shipment.model_dump(),
             "raw_request": "", "violations": [], "allowed_modes": modes,
             "reroute_count": (state.get("reroute_count") or 0)
@@ -317,9 +336,21 @@ def human_override(state: AgentState) -> dict:
     if action == "approve_override":
         if decision.get("quote_hash") != state.get("quote_hash"):
             return refused("STALE_APPROVAL", "approval does not match the current quote")
-        return {"human_decision": recorded(decision)}
+        return {"human_decision": recorded(decision), "decisions": history(state, decision)}
     if action == "terminate":
-        return {"human_decision": recorded(decision), "status": "TERMINATED"}
+        return {"human_decision": recorded(decision), "status": "TERMINATED",
+                "decisions": history(state, decision)}
+    if action == "clear_match":
+        screening = state.get("screening") or {}
+        reason = decision.get("reason")
+        if decision.get("screening_ref") != screening.get("ref"):
+            return refused("STALE_APPROVAL", "screening_ref does not match the current result")
+        if not isinstance(reason, str) or not reason.strip():
+            return refused("INVALID_DECISION", "clearing a match needs a reason")
+        hits = screening.get("hits") or []
+        return {"human_decision": recorded(decision), "violations": [],
+                "cleared_parties": [*(state.get("cleared_parties") or []), *hits],
+                "decisions": history(state, decision, cleared=hits)}
     return replan(state, decision)
 
 

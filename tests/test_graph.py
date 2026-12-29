@@ -249,3 +249,16 @@ def test_an_outage_at_dispatch_does_not_strand_the_order():
     out = resume(graph, config, action="approve_override",
                  quote_hash=paused(out)["quote_hash"])
     assert out["status"] == "DISPATCHED" and out["reroute_count"] == 2
+
+
+def test_a_cleared_match_carries_on_to_dispatch():
+    graph = build_graph(InMemorySaver())
+    config = {"configurable": {"thread_id": "clear"}}
+    text = REQUEST.replace("consignee: Rhine;", "consignee: Orion Global Holdings;").replace("45000", "60000")
+    out = graph.invoke({"raw_request": text}, config)
+    pause = out["__interrupt__"][0].value
+    assert "clear_match" in pause["allowed_actions"]
+    out = graph.invoke(Command(resume={
+        "action": "clear_match", "reviewer": "a", "reason": "different company",
+        "screening_ref": pause["provenance"]["screening"]}), config)
+    assert out["status"] == "DISPATCHED"

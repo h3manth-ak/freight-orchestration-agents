@@ -93,3 +93,26 @@ def test_unidentified_hazard_cannot_be_completed_as_ordinary_cargo(monkeypatch):
     fields = {**SHIPMENT, "hazmat_un_number": None}
     out = reroute(monkeypatch, fields, shipment=None, hazmat_required=True)
     assert refusal(out) == "HAZMAT_UNRESOLVED"
+
+
+REVIEW = dict(violations=[{"code": "SANCTIONS_REVIEW", "detail": "", "waivable": False}],
+              screening={"status": "REVIEW", "hits": ["Orion"], "ref": "sha256:s"})
+CLEARING = {"action": "clear_match", "reviewer": "a", "reason": "different company",
+            "screening_ref": "sha256:s"}
+
+
+def test_a_possible_match_can_be_cleared_with_a_reason(monkeypatch):
+    out = decide(monkeypatch, CLEARING, **REVIEW)
+    assert out["cleared_parties"] == ["Orion"]
+    assert out["decisions"][-1]["reason"] == "different company"
+
+
+@pytest.mark.parametrize("change,code", [({"reason": " "}, "INVALID_DECISION"),
+                                         ({"screening_ref": "old"}, "STALE_APPROVAL")])
+def test_clearing_needs_a_reason_and_the_current_result(monkeypatch, change, code):
+    assert refusal(decide(monkeypatch, {**CLEARING, **change}, **REVIEW)) == code
+
+
+def test_the_record_keeps_what_a_reroute_changed(monkeypatch):
+    out = reroute(monkeypatch, {"budget_usd": 9})
+    assert out["decisions"][-1]["changes"] == {"budget_usd": [1, 9]}
