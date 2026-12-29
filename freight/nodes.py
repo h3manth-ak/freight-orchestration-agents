@@ -232,10 +232,16 @@ def financial_auditor(state: AgentState) -> dict:
 
 
 # ---- Node 5 ----------------------------------------------------------------
+def screening_outage(state: AgentState) -> bool:
+    codes = {v["code"] for v in state.get("violations") or []}
+    return codes == {"SCREENING_UNAVAILABLE"}
+
+
 def allowed_actions(state: AgentState) -> list[str]:
     violations = state.get("violations") or []
     actions = ["terminate"]
-    if (state.get("reroute_count") or 0) < MAX_REROUTES:
+    # trying again after an outage is not a change of plan, so it is never used up
+    if screening_outage(state) or (state.get("reroute_count") or 0) < MAX_REROUTES:
         actions.append("reroute")
     if violations and all(v["waivable"] for v in violations):
         actions.append("approve_override")
@@ -278,7 +284,8 @@ def replan(state: AgentState, decision: dict) -> dict:
     return {**fresh_request(), "request_id": state.get("request_id"),
             "human_decision": recorded(decision), "shipment": shipment.model_dump(),
             "raw_request": "", "violations": [], "allowed_modes": modes,
-            "reroute_count": (state.get("reroute_count") or 0) + 1}
+            "reroute_count": (state.get("reroute_count") or 0)
+            + (0 if screening_outage(state) else 1)}
 
 
 def human_override(state: AgentState) -> dict:
