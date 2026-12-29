@@ -49,7 +49,7 @@ def fresh_request() -> dict:
     return {"request_id": uuid.uuid4().hex, "screening": None, "logistics": None, "compliance": None, "status": None,
             "dispatch_id": None, "total_cost_usd": None, "quote_hash": None,
             "human_decision": None, "reroute_count": 0, "allowed_modes": [],
-            "cleared_parties": [], "decisions": [],
+            "cleared_parties": [], "decisions": [], "refusal": None,
             "hazmat_required": False,
             "route": None, "retry_counts": {RESET: 1}}
 
@@ -302,8 +302,8 @@ def allowed_actions(state: AgentState) -> list[str]:
 
 def refused(code: str, detail: str) -> dict:
     """Record why a decision was not accepted; the graph then pauses again."""
-    return {"human_decision": None,
-            "errors": [{"node": "human", "code": code, "detail": detail, "attempt": 1}]}
+    error = {"node": "human", "code": code, "detail": detail[:200], "attempt": 1}
+    return {"human_decision": None, "refusal": error, "errors": [dict(error)]}
 
 
 def recorded(decision: dict) -> dict:
@@ -362,10 +362,14 @@ def human_override(state: AgentState) -> dict:
 
 
 def recent_errors(state: AgentState) -> list:
-    """Why this request failed, or why the last decision was refused."""
+    """What is still wrong: failures not since recovered from, and the last refusal."""
+    failing = {n for n in ("logistics", "compliance") if not state.get(n)}
+    if (state.get("screening") or {}).get("status") == "UNKNOWN":
+        failing.add("sanctions")
     mine = [e for e in state.get("errors") or []
-            if e.get("request_id") == state.get("request_id")]
-    return [{k: e[k] for k in ("node", "code", "detail")} for e in mine[-3:]]
+            if e.get("request_id") == state.get("request_id") and e["node"] in failing]
+    refusal = [state["refusal"]] if state.get("refusal") else []
+    return [{k: e[k] for k in ("node", "code", "detail")} for e in mine[-3:] + refusal]
 
 
 def review(state: AgentState) -> dict:
@@ -388,12 +392,14 @@ def review(state: AgentState) -> dict:
     if action == "approve_override":
         if decision.get("quote_hash") != state.get("quote_hash"):
             return refused("STALE_APPROVAL", "approval does not match the current quote")
-        return {"human_decision": recorded(decision), "decisions": history(state, decision)}
+        return {"human_decision": recorded(decision), "refusal": None,
+                "decisions": history(state, decision)}
     if action == "terminate":
-        return {"human_decision": recorded(decision), "status": "TERMINATED",
+        return {"human_decision": recorded(decision), "status": "TERMINATED", "refusal": None,
                 "decisions": history(state, decision)}
     if action == "retry_extraction":   # the request text is still in state
-        return {"human_decision": recorded(decision), "decisions": history(state, decision)}
+        return {"human_decision": recorded(decision), "refusal": None,
+                "decisions": history(state, decision)}
     if action == "clear_match":
         screening = state.get("screening") or {}
         reason = decision.get("reason")
@@ -402,7 +408,7 @@ def review(state: AgentState) -> dict:
         if not isinstance(reason, str) or not reason.strip():
             return refused("INVALID_DECISION", "clearing a match needs a reason")
         hits = screening.get("hits") or []
-        return {"human_decision": recorded(decision), "violations": [],
+        return {"human_decision": recorded(decision), "violations": [], "refusal": None,
                 "cleared_parties": [*(state.get("cleared_parties") or []), *hits],
                 "decisions": history(state, decision, cleared=hits)}
     return replan(state, decision)

@@ -125,3 +125,11 @@ def test_clearing_needs_a_reason_and_the_current_result(monkeypatch, change, cod
 def test_the_record_keeps_what_a_reroute_changed(monkeypatch):
     out = reroute(monkeypatch, {"budget_usd": 9})
     assert out["decisions"][-1]["changes"] == {"budget_usd": [1, 9]}
+
+
+def test_the_pause_lists_only_what_is_still_wrong():
+    errors = [{"node": n, "code": "c", "detail": "d", "attempt": 1, "request_id": "r"}
+              for n in ("logistics", "compliance", "sanctions")]
+    state = {"request_id": "r", "errors": errors, "logistics": {"lane": None},
+             "screening": {"status": "CLEAR"}}
+    assert [e["node"] for e in nodes.recent_errors(state)] == ["compliance"]

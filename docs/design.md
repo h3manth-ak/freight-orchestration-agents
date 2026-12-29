@@ -95,6 +95,7 @@ class AgentState(TypedDict, total=False):
     reroute_count: int
     allowed_modes: list[str]
     human_decision: dict | None
+    refusal: dict | None
     decisions: list[dict]
     cleared_parties: list[str]
     status: str
