@@ -127,7 +127,9 @@ def stream(payload, flag, fault):
 
 def md(text) -> str:
     """Show request-derived text literally: no links, images or maths."""
-    return re.sub(r"([\\`*_\[\]()!<>#$|~])", r"\\\1", str(text))
+    escaped = re.sub(r"([\\`*_\[\]()!<>#$|~])", r"\\\1", str(text))
+    # bare addresses are linked after escaping, so a zero-width space breaks them up
+    return re.sub(r"(?i)(?<=:)(?=//)|(?<=www)(?=\.)|(?<=@)", "\u200b", escaped)
 
 
 def plain(value):
@@ -277,7 +279,8 @@ def main():
         st.caption("The offline parser reads only `key: value;` text. Pick a model to type "
                    "plain English or ask a question.")
     if st.button("Run request", type="primary"):
-        st.session_state.update(thread=uuid.uuid4().hex, trace=[], logs=[], failure=None)
+        st.session_state.update(thread=uuid.uuid4().hex, trace=[], logs=[], failure=None,
+                                flag=flag)   # later steps use the same models
         run({"raw_request": request}, flag, fault)
         st.rerun()
     if st.session_state.failure:
@@ -292,14 +295,14 @@ def main():
     if snapshot.next and not pause:   # stopped mid-run by a click or an error
         st.warning("The run stopped before it finished.")
         if st.button("Continue the run", type="primary"):
-            run(None, flag)          # carries on from the last checkpoint
+            run(None, st.session_state.flag)   # carries on from the last checkpoint
             st.rerun()
     if values.get("status") == "ANSWERED":
         st.info(values["messages"][-1])
     for notice in wording.recovered(values):
         st.info(md(notice))
     if pause:
-        decision_panel(pause, values, flag)
+        decision_panel(pause, values, st.session_state.flag)
     else:
         outcome(values)
     with st.expander("How the request moved through the agents"):

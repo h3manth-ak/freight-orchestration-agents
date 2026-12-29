@@ -328,16 +328,20 @@ def make_logistics(advise: LaneAdvisor | None = None):
                  and (ln.accepts_dg or not s["hazmat_un_number"])]
         in_time = [ln for ln in lanes if ln.transit_days <= s["deadline_days"]]
         best, reason = rule_lane(lanes, in_time), None
+        cheaper = None   # the rule's lane, kept in case the total rules out the model's
         if choice:
             refusal = why_not(choice.lane_id, lanes, in_time, s["budget_usd"])
             if refusal:
                 problem = ("ADVICE_REJECTED", refusal)
             else:
-                best = next(ln for ln in lanes if ln.lane_id == choice.lane_id)
+                picked = next(ln for ln in lanes if ln.lane_id == choice.lane_id)
+                if picked.cost_usd > best.cost_usd:
+                    cheaper = best.model_dump()
+                best = picked
                 reason = choice.reason[:300]
         text = f"Lane: {best.lane_id if best else 'none'}"
         return {"logistics": {"lane": best.model_dump() if best else None,
-                              "options": len(lanes), "ref": ref,
+                              "options": len(lanes), "ref": ref, "rule_lane": cheaper,
                               "chosen_by": "model" if reason is not None else "rule",
                               "reason": reason},
                 "errors": [note("lane_advisor", *problem, state)] if problem else [],
@@ -376,6 +380,22 @@ def audit_line(total: int | None, issues: int) -> str:
     return f"Audit: {cost}, {issues} issue{'' if issues == 1 else 's'}"
 
 
+def within_means(state: AgentState) -> dict:
+    """3A cannot know the duty, so a dearer lane a model chose is checked again here."""
+    logistics, customs = state["logistics"], state["compliance"]
+    lane, cheaper = logistics["lane"], logistics.get("rule_lane")
+    if not cheaper:
+        return {}
+    s = state["shipment"]
+    total = lane["cost_usd"] + customs["duty_usd"] + customs["hazmat_surcharge_usd"]
+    if total <= min(s["budget_usd"], available_credit(s["customer_id"])):
+        return {}
+    detail = f"with duty, {lane['lane_id']} exceeds the budget or credit"
+    return {"logistics": {**logistics, "lane": cheaper, "rule_lane": None,
+                          "chosen_by": "rule", "reason": None},
+            "errors": [note("lane_advisor", "ADVICE_REJECTED", detail, state)]}
+
+
 def financial_auditor(state: AgentState) -> dict:
     """Fan-in barrier. Decides the route; the edge function only reads it."""
     failed = [n for n in ("logistics", "compliance") if not state.get(n)]
@@ -388,7 +408,9 @@ def financial_auditor(state: AgentState) -> dict:
                     "violations": [violation("MCP_RETRIES_EXHAUSTED", ", ".join(exhausted))]}
         return {"route": "trigger_mcp_schema_retry", "violations": [], **no_quote}
 
-    s, lane, customs = state["shipment"], state["logistics"]["lane"], state["compliance"]
+    revised = within_means(state)
+    logistics = revised.get("logistics", state["logistics"])
+    s, lane, customs = state["shipment"], logistics["lane"], state["compliance"]
     violations, total = [], None
     if lane is None:
         violations.append(violation("NO_VALID_LANE", "no lane matches the constraints"))
@@ -404,7 +426,7 @@ def financial_auditor(state: AgentState) -> dict:
             violations.append(violation(
                 "DEADLINE_MISSED", f"{lane['transit_days']}d > {s['deadline_days']}d", True))
     quote = json.dumps([state.get("request_id"), s, lane, customs, total], sort_keys=True)
-    return {"violations": violations, "total_cost_usd": total,
+    return {**revised, "violations": violations, "total_cost_usd": total,
             "quote_hash": hashlib.sha256(quote.encode()).hexdigest()[:16],
             "route": "interrupt_for_human_override" if violations else "dispatch_approved",
             "messages": say(audit_line(total, len(violations)))}

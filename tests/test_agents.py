@@ -166,3 +166,18 @@ def test_claude_calls_the_tool_and_returns_its_result_to_the_model():
     assert advise({"origin": "US"}, lambda: LANES).lane_id == "SEA-7"
     result = bodies[1]["messages"][2]["content"][0]
     assert result["tool_use_id"] == "tu_1" and json.loads(result["content"]) == LANES
+
+
+@pytest.mark.parametrize("budget", [62000, 66199])
+def test_a_dearer_choice_that_breaks_the_total_budget_is_replaced(budget):
+    _, _, out = run(REQUEST.replace("90000", str(budget)), advise=picking("AIR-1"))
+    assert out["status"] == "DISPATCHED" and out["total_cost_usd"] == 43700
+    assert out["logistics"]["lane"]["lane_id"] == "SEA-7"
+    assert out["logistics"]["chosen_by"] == "rule"
+    assert ("lane_advisor", "ADVICE_REJECTED") in codes(out)
+
+
+def test_a_dearer_choice_that_breaks_the_credit_limit_is_replaced():
+    run(advise=picking("SEA-7"))                  # books 43,700 of ACME's 100,000
+    _, _, out = run(advise=picking("AIR-1"))      # 66,200 would not fit, 43,700 does
+    assert out["status"] == "DISPATCHED" and out["total_cost_usd"] == 43700

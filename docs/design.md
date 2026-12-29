@@ -31,7 +31,8 @@ cannot change what is being routed. Its choice is booked only if it is in the to
 accepts the cargo, uses an allowed mode, meets the deadline when any lane does, is not
 beaten on both cost and time by another lane, and is not over budget when the cheapest
 suitable lane is within it. Otherwise the rule's lane is used (cheapest within the
-deadline) and `ADVICE_REJECTED` is recorded. Within those limits it may pay more for speed.
+deadline) and `ADVICE_REJECTED` is recorded. Node 4 checks again once duty is known: if the total with a dearer model
+lane exceeds the budget or available credit, the rule's lane replaces it. Within those limits it may pay more for speed.
 
 The synthesizer runs inside Node 4, only when the audit fails. Its text is shown to the
 reviewer as advice and nothing reads it back. If either model call fails, the run carries on

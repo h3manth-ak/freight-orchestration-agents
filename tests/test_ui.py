@@ -135,3 +135,21 @@ def test_a_recovered_failure_is_said_in_words(tmp_path, monkeypatch):
     app.radio[0].set_value("terminate").run()
     click(app, "Confirm: Cancel order")
     assert any("cancelled" in i.value for i in app.info)
+
+
+def test_bare_addresses_are_not_linked_and_a_resume_keeps_its_models(tmp_path, monkeypatch):
+    built = []
+    monkeypatch.setenv("FREIGHT_UI_DIR", str(tmp_path / "ui"))
+    monkeypatch.setenv("OPENAI_API_KEY", "unused")
+    monkeypatch.setitem(demo.MODELS, "--openai",
+                        (lambda: lambda text: rule_extractor("see http://example.invalid"),
+                         "OPENAI_API_KEY", lambda: built.append(1) or (None, None)))
+    app = AppTest.from_file(APP, default_timeout=120).run()
+    click(app, "Run request")
+    assert not any("://example" in w.value for w in app.warning)
+    next(s for s in app.selectbox if s.label == "Who reads the request").set_value(
+        "Offline parser (no key)").run()
+    app.radio[0].set_value("terminate").run()
+    before = len(built)
+    click(app, "Confirm: Cancel order")
+    assert not app.exception and len(built) == before + 1
