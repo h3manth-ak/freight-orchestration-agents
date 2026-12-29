@@ -1,5 +1,6 @@
 import pytest
 from langchain_core.messages import AIMessage, RemoveMessage
+from langgraph.graph import END, START, StateGraph
 from pydantic import ValidationError
 
 from freight.state import (MAX_DETAIL, MAX_ERRORS, MAX_MESSAGES, RESET, AgentState,
@@ -54,3 +55,20 @@ def test_shipment_rejects_bad_values(field, value):
     with pytest.raises(ValidationError) as caught:
         Shipment(**{**GOOD, field: value})
     assert caught.value.errors()[0]["loc"] == (field,)
+
+
+def test_parallel_nodes_merge_shared_keys_in_a_compiled_graph():
+    def branch(name):
+        def node(state):
+            return {"retry_counts": {name: 1}, "messages": [AIMessage(content=name)],
+                    "errors": [{"node": name, "code": "c", "detail": "d", "attempt": 1}]}
+        return node
+
+    g = StateGraph(AgentState)
+    for name in ("a", "b"):
+        g.add_node(name, branch(name))
+        g.add_edge(START, name)
+    g.add_edge(["a", "b"], END)
+    out = g.compile().invoke({})
+    assert out["retry_counts"] == {"a": 1, "b": 1}
+    assert len(out["errors"]) == 2 and len(out["messages"]) == 2
