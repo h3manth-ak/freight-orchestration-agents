@@ -52,3 +52,19 @@ def test_an_earlier_quote_does_not_survive_a_failed_audit():
         out = audit(customs=None, retry_counts={"compliance": count},
                     total_cost_usd=1, quote_hash="old")
         assert out["total_cost_usd"] is None and out["quote_hash"] is None
+
+
+def test_credit_limit_boundary():
+    rich = {"budget_usd": 200_000}
+    at_limit = {**CUSTOMS, "duty_usd": 100_000 - 38_500 - 3500}
+    assert audit(rich, customs=at_limit)["route"] == "dispatch_approved"
+    over = {**at_limit, "duty_usd": at_limit["duty_usd"] + 1}
+    assert codes(audit(rich, customs=over)) == {"CREDIT_EXCEEDED": False}
+
+
+def test_quote_hash_covers_more_than_the_total():
+    base = audit()["quote_hash"]
+    assert audit(lane={**LANE, "lane_id": "OTHER"})["quote_hash"] != base
+    assert audit({"consignee": "Someone"})["quote_hash"] != base
+    swapped = {"duty_usd": 5201, "hazmat_surcharge_usd": 3499}
+    assert audit(customs=swapped)["quote_hash"] != base
