@@ -98,7 +98,8 @@ def failure(node: str, exc: ToolFailure, state: AgentState) -> dict:
     # the tool rejected the input itself: asking again cannot help
     spent = MAX_RETRIES - attempt + 1 if exc.code == "MCP_TOOL_ERROR" else 1
     return {"retry_counts": {node: spent},
-            "errors": [{"node": node, "code": exc.code, "detail": exc.detail, "attempt": attempt}]}
+            "errors": [{"node": node, "code": exc.code, "detail": exc.detail, "attempt": attempt,
+                        "request_id": state.get("request_id")}]}
 
 
 # ---- Node 1 ----------------------------------------------------------------
@@ -151,7 +152,8 @@ def sanctions_agent(state: AgentState) -> dict:
             break
         except ToolFailure as exc:
             errors.append({"node": "sanctions", "code": exc.code,
-                           "detail": exc.detail, "attempt": attempt})
+                           "detail": exc.detail, "attempt": attempt,
+                           "request_id": state.get("request_id")})
     else:
         return {"errors": errors, "screening": {"status": "UNKNOWN"},
                 "violations": [violation("SCREENING_UNAVAILABLE", "sanctions tool failed")]}
@@ -333,10 +335,25 @@ def replan(state: AgentState, decision: dict) -> dict:
 
 
 def human_override(state: AgentState) -> dict:
+    out = review(state)
+    for error in out.get("errors", []):
+        error["request_id"] = state.get("request_id")
+    return out
+
+
+def recent_errors(state: AgentState) -> list:
+    """Why this request failed, or why the last decision was refused."""
+    mine = [e for e in state.get("errors") or []
+            if e.get("request_id") == state.get("request_id")]
+    return [{k: e[k] for k in ("node", "code", "detail")} for e in mine[-3:]]
+
+
+def review(state: AgentState) -> dict:
     # This node re-runs from the top on resume: no side effects before interrupt().
     actions = allowed_actions(state)
     decision = interrupt({
         "violations": state.get("violations") or [], "allowed_actions": actions,
+        "recent_errors": recent_errors(state),
         "shipment": state.get("shipment"), "raw_request": state.get("raw_request"),
         "projected_usd": state.get("total_cost_usd"), "quote_hash": state.get("quote_hash"),
         "provenance": {k: (state.get(k) or {}).get("ref")

@@ -262,3 +262,12 @@ def test_a_cleared_match_carries_on_to_dispatch():
         "action": "clear_match", "reviewer": "a", "reason": "different company",
         "screening_ref": pause["provenance"]["screening"]}), config)
     assert out["status"] == "DISPATCHED"
+
+
+def test_the_pause_says_why_a_decision_was_refused():
+    graph = build_graph(InMemorySaver())
+    config = {"configurable": {"thread_id": "why"}}
+    graph.invoke({"raw_request": REQUEST}, config)
+    out = graph.invoke(Command(resume={"action": "approve_override", "reviewer": "a",
+                                       "quote_hash": "old"}), config)
+    assert out["__interrupt__"][0].value["recent_errors"][-1]["code"] == "STALE_APPROVAL"
