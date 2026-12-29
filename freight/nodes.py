@@ -6,10 +6,18 @@ from pydantic import ValidationError
 
 from .mcp_client import Customs, Routes, ToolFailure, call_tool, screen_parties
 from .parser import Extractor
-from .state import MAX_RETRIES, AgentState, Shipment
+from .state import MAX_RETRIES, RESET, AgentState, Shipment
 
 MAX_REQUEST = 4000   # characters; longer input is refused before any model sees it
 UN_NUMBER = re.compile(r"\bUN[\s-]?([0-9]{4})\b", re.IGNORECASE)
+
+
+def fresh_request() -> dict:
+    """Nothing derived from an earlier request on this thread may carry over."""
+    return {"screening": None, "logistics": None, "compliance": None, "status": None,
+            "dispatch_id": None, "total_cost_usd": None, "quote_hash": None,
+            "human_decision": None, "reroute_count": 0, "allowed_modes": [],
+            "retry_counts": {RESET: 1}}
 
 
 def say(text: str) -> list:
@@ -30,7 +38,7 @@ def failure(node: str, exc: ToolFailure, state: AgentState) -> dict:
 def make_router(extract: Extractor):
     def reject(code: str, detail: str, text: str) -> dict:
         # nothing was parsed, so keep the (capped) text for the human reviewer
-        return {"shipment": None, "raw_request": text[:MAX_REQUEST],
+        return {**fresh_request(), "shipment": None, "raw_request": text[:MAX_REQUEST],
                 "violations": [violation(code, detail)],
                 "messages": say(f"Cannot parse request: {detail[:200]}")}
 
@@ -52,7 +60,7 @@ def make_router(extract: Extractor):
         if declared - {shipment.hazmat_un_number}:
             return reject("HAZMAT_UNRESOLVED", f"UN numbers not captured: {sorted(declared)}",
                           text)
-        return {"shipment": shipment.model_dump(), "raw_request": "", "violations": [],
+        return {**fresh_request(), "shipment": shipment.model_dump(), "raw_request": "", "violations": [],
                 "messages": say(f"Parsed {shipment.origin}->{shipment.destination}")}
 
     return input_router
