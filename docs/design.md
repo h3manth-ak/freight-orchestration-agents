@@ -135,8 +135,9 @@ run. Re-running only the failed node would never satisfy it. Both are triggered,
 branch that already succeeded returns without calling its tool.
 
 **What the retry does.** It repeats the call; it does not rewrite the request from the
-error. It is taken for any tool failure, not only schema mismatches. That handles transient
-faults. A permanent schema change uses up the attempts and goes to a human.
+error. It covers schema mismatches and transport failures. A permanent schema change uses
+up the attempts and goes to a human. An error reported by the tool itself, such as an
+unsupported country, is not retried.
 
 ## 5. Human-in-the-loop
 
@@ -150,7 +151,8 @@ different process can resume.
 | `SANCTIONS_REVIEW`, `SCREENING_UNAVAILABLE` | no | yes | yes |
 | `INVALID_REQUEST`, `INCOMPLETE_REQUEST`, `EXTRACTION_FAILED`, `HAZMAT_UNRESOLVED` | no | yes | yes |
 
-`reroute` is offered only while fewer than 2 have been used. `approve_override` needs
+`reroute` is offered only while fewer than 2 have been used, except after a screening
+outage. `approve_override` needs
 *every* violation to be waivable, so a budget breach with a credit breach cannot be
 approved.
 
@@ -160,10 +162,13 @@ before any screening, so its raw text may name a denied party; a reroute screens
 - An approval must carry the current `quote_hash`, which is unique to the request.
 - On a parsed shipment a reroute may change only budget, deadline and transport modes.
   It is screened again and re-quoted.
-- A UN number written as `UN1234`, `UN 1234` or `UN-1234` cannot be dropped by completing
-  the request by hand. Other spellings are not recognised (see limitations).
+- A UN number in the request (`UN1234`, `U.N. 1234`, `UN No 1234`, `UN numbers 1234, 5678`
+  and similar) cannot be dropped by completing the request by hand.
+- A screening outage can be retried with `reroute` without using up the reroute limit.
 - An override is screened once more before booking.
 - The node has no side effects before `interrupt()`, because it re-runs on resume.
+- A booking consumes mock credit, which is checked again at dispatch.
+- The booking record names the screening it relied on.
 - The booking record is written to a temporary file and hard-linked into place. Replaying
   the dispatch step for the same request and quote does not book twice, and a failed write
   is not a booking. The file is not flushed to disk explicitly (power loss is not covered).
@@ -218,18 +223,16 @@ the client connects to it in memory; `mcp_client.TARGET` can be a URL or stdio p
 **Input and extraction**
 - Free-form text needs a model extractor; the demo has no option to plug one in.
 - With a model, listing every named party depends on the model.
-- Hazmat is detected only from `UN1234`, `UN 1234` or `UN-1234`. A form such as
-  `UN No. 3480`, or a description without a number, is missed.
+- Hazmat is detected from written UN numbers only. A description without a number is
+  missed, and text such as "UN 2030" is wrongly read as one (which stops for a human).
 - One UN number per shipment. A request with two can only be terminated.
 - A reviewer completing a rejected request is trusted to enter the right parties.
 
 **Money and booking**
-- Bookings never consume credit: each order is checked against the full limit, so
-  successive or concurrent orders can together exceed it.
+- Credit is consumed at booking but not reserved atomically, so concurrent orders can
+  together exceed it.
 - Resubmitting the same order is a new request and books again.
 - Quotes do not expire, and rates are not refreshed before an approved override.
-- Replaying an approved dispatch screens again first, so it can report a hold even though
-  the booking record already exists.
 
 **Compliance and approval**
 - Screening covers party names only (the customer by its ID); no country or goods
@@ -241,7 +244,8 @@ the client connects to it in memory; `mcp_client.TARGET` can be a URL or stdio p
   a later decision replaces the earlier one in state.
 
 **Operations**
-- The mock covers ten countries. An unsupported code fails three times and cannot be
-  changed by a reroute.
+- The mock covers ten countries. An unsupported code cannot be changed by a reroute.
+- Every tool-reported error is treated as permanent, including ones a real server might
+  report for a passing problem.
 - No transport backoff, tracing or CI workflow. SQLite and local files would be replaced
   by Postgres and object storage.
