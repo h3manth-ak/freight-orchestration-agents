@@ -90,6 +90,10 @@ def test_every_listed_un_number_is_caught(text):
     ("UN numbers 3480, 3090", ["UN3090", "UN3480"]),
     ("UN3480, UN1200 kg", ["UN1200", "UN3480"]),
     ("the UN number is 1263", ["UN1263"]),
+    ("UN3480,1263,3090", ["UN1263", "UN3090", "UN3480"]),
+    ("UN3480,1263,500 kg", ["UN1263", "UN3480"]),
+    ("UN 3480, and 1263", ["UN1263", "UN3480"]),
+    ("UN numbers 3480, 1263, and 3090", ["UN1263", "UN3090", "UN3480"]),
     ("UN code = 1263", ["UN1263"]),
     ("UN numbers are 3480 and 1263", ["UN1263", "UN3480"])])
 def test_figures_after_a_un_number_are_not_un_numbers(text, found):
