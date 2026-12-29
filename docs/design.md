@@ -56,7 +56,7 @@ flowchart TD
     H -->|terminate| X([END])
     H -->|refused input| H
     D -->|booked or denied| Y([END])
-    D -->|final screening not clear| H
+    D -->|final screening or credit check fails| H
 ```
 
 Wiring: [`graph.py`](../freight/graph.py). Edges: [`routing.py`](../freight/routing.py).
