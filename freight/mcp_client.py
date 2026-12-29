@@ -67,3 +67,11 @@ def call_tool(tool: str, args: dict, schema: type[T]) -> tuple[T, str]:
     except ValidationError as exc:
         fields = ", ".join(".".join(map(str, e["loc"])) for e in exc.errors())
         raise ToolFailure("MCP_SCHEMA_MISMATCH", f"invalid fields: {fields} ({ref})") from exc
+
+
+def screen_parties(names: list[str]) -> tuple[ScreenResult, str]:
+    """Screening fails closed: every requested party needs exactly one verdict."""
+    result, ref = call_tool("screen_entities", {"names": names}, ScreenResult)
+    if sorted(h.name for h in result.results) != sorted(names):
+        raise ToolFailure("MCP_SCHEMA_MISMATCH", f"{ref}: not every party was screened")
+    return result, ref

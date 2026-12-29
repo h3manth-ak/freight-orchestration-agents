@@ -1,7 +1,8 @@
 import pytest
 
-from freight import artifacts, mcp_server
-from freight.mcp_client import Customs, Routes, ScreenResult, ToolFailure, call_tool
+from freight import artifacts, mcp_client, mcp_server
+from freight.mcp_client import (Customs, Routes, ScreenResult, ToolFailure,
+                                call_tool, screen_parties)
 
 ROUTE_ARGS = {"origin": "US", "destination": "DE", "weight_kg": 10, "hazmat": False}
 CUSTOMS_ARGS = {"origin": "US", "destination": "DE", "cargo_value_usd": 100_000,
@@ -45,3 +46,12 @@ def test_unknown_country_is_a_tool_error():
     with pytest.raises(ToolFailure) as caught:
         call_tool("find_routes", {**ROUTE_ARGS, "origin": "ZZ"}, Routes)
     assert caught.value.code == "MCP_TOOL_ERROR"
+
+
+def test_partial_screening_reply_is_refused(monkeypatch):
+    def partial(tool, args, schema):
+        return ScreenResult(results=[{"name": "Acme", "verdict": "CLEAR"}]), "sha256:x"
+
+    monkeypatch.setattr(mcp_client, "call_tool", partial)
+    with pytest.raises(ToolFailure):
+        screen_parties(["Acme", "Volkov Arms Trading"])
