@@ -447,7 +447,7 @@ def dispatch(state: AgentState) -> dict:
                            "lane": (state.get("logistics") or {}).get("lane"),
                            **{k: customs.get(k) for k in
                               ("duty_usd", "hazmat_surcharge_usd", "documents")},
-                           "approval": decision or None, "screening_ref": screening_ref,
+                           "approval": decision if approved else None, "screening_ref": screening_ref,
                            "decisions": state.get("decisions") or []}, record)
             os.link(temp, record_path)
         except FileExistsError:
