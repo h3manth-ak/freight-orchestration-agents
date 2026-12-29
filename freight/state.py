@@ -1,10 +1,11 @@
 """AgentState: the only data that is checkpointed between nodes."""
+import re
 import unicodedata
 from typing import Annotated, Literal, TypedDict
 
 from langchain_core.messages import AnyMessage
 from langgraph.graph.message import add_messages
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
 
 MAX_MESSAGES = 12   # rolling window of conversational context
 MAX_ERRORS = 10     # rolling window of error history
@@ -14,6 +15,15 @@ MAX_REROUTES = 2    # human-initiated replans per request
 MAX_OUTAGE_RETRIES = 3       # replans after a screening outage, counted separately
 MAX_EXTRACTION_RETRIES = 3   # re-reads after a model failure
 RESET = "__reset__"
+# characters that render as nothing but are not in category Cf
+BLANK = re.compile("[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u3164"
+                   "\ufe00-\ufe0f\uffa0\U000e0100-\U000e01ef]")
+
+
+def visible(text: str) -> str:
+    """NFKC form without invisible characters."""
+    text = BLANK.sub("", unicodedata.normalize("NFKC", text))
+    return "".join(c for c in text if unicodedata.category(c) != "Cf")
 
 
 # ---- reducers -------------------------------------------------------------
@@ -62,15 +72,23 @@ class Shipment(BaseModel):
     @field_validator("customer_id", "shipper", "consignee", "other_parties", mode="before")
     @classmethod
     def normalise_names(cls, value):
-        """Stops doubled spaces or look-alike characters dodging a watchlist."""
+        """Stops doubled spaces or invisible characters dodging a watchlist.
+
+        Look-alike letters are left as written: screening sends them to a human.
+        """
         def clean(name):
             if not isinstance(name, str):
                 return name
-            visible = "".join(c for c in unicodedata.normalize("NFKC", name)
-                              if unicodedata.category(c) != "Cf")   # zero-width etc.
-            return " ".join(visible.split())
+            return " ".join(visible(name).split())
 
         return [clean(v) for v in value] if isinstance(value, list) else clean(value)
+
+    @field_validator("destination")
+    @classmethod
+    def crosses_a_border(cls, value, info: ValidationInfo):
+        if value == info.data.get("origin"):
+            raise ValueError("origin and destination are the same country")
+        return value
 
     @field_validator("weight_kg", "cargo_value_usd", "budget_usd", "deadline_days",
                      mode="before")

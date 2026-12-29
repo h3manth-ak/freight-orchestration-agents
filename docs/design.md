@@ -97,6 +97,41 @@ Wiring: [`graph.py`](../freight/graph.py). Edges: [`routing.py`](../freight/rout
 Definition: [`state.py`](../freight/state.py).
 
 ```python
+MAX_MESSAGES, MAX_ERRORS, MAX_DETAIL = 12, 10, 200   # history windows
+MAX_RETRIES = 3              # tool attempts per MCP-backed node, per plan
+MAX_REROUTES = 2             # human replans per request
+MAX_OUTAGE_RETRIES = 3       # replans after a screening outage
+MAX_EXTRACTION_RETRIES = 3   # re-reads after a model failure
+RESET = "__reset__"          # in a counter update: clear every counter
+
+class Shipment(BaseModel):   # Node 1 output; unknown fields are rejected
+    customer_id: str         # names: 1-200 characters, normalised
+    shipper: str
+    consignee: str
+    other_parties: list[str]             # at most 10, all screened
+    origin: str                          # two capital letters
+    destination: str                     # the same, and not the origin
+    cargo: str
+    weight_kg: int                       # this and the next three: above 0, capped
+    cargo_value_usd: int
+    budget_usd: int
+    deadline_days: int
+    hazmat_un_number: str | None = None  # "UN" and four digits
+
+class ErrorRecord(TypedDict):
+    node: str
+    code: str
+    detail: str              # truncated; never a raw payload or stack trace
+    attempt: int             # stored entries also carry request_id
+
+class Violation(TypedDict):
+    code: str
+    detail: str
+    waivable: bool           # may a human approve past it?
+
+Route = Literal["dispatch_approved", "trigger_mcp_schema_retry",
+                "interrupt_for_human_override"]
+
 class AgentState(TypedDict, total=False):
     messages: Annotated[list[AnyMessage], bounded_messages]
     raw_request: str
@@ -155,6 +190,36 @@ def add_counts(old, new):            # increments, safe for parallel writers
 ## 4. Routing after Node 4
 
 The auditor writes `route`; the edge only reads it, so the choice is checkpointed.
+
+```python
+# routing.py
+def after_router(state):
+    if state.get("status") == "ANSWERED":
+        return "end"                 # not a freight request
+    return "sanctions" if state.get("shipment") else "human"
+
+def after_sanctions(state):
+    status = state["screening"]["status"]
+    if status == "DENIED":
+        return "blocked"             # terminal: no human can override
+    return "fanout" if status == "CLEAR" else "human"
+
+def after_auditor(state: AgentState) -> Route:
+    return state["route"]
+
+def after_human(state):              # where a decision at Node 5 leads
+    decision = state.get("human_decision")
+    if not decision:
+        return "human"               # refused input: ask again
+    return {"terminate": "end", "approve_override": "dispatch",
+            "reroute": "sanctions", "clear_match": "sanctions",
+            "retry_extraction": "router"}[decision["action"]]
+
+def after_dispatch(state):           # no status: the final checks held the booking
+    return "end" if state.get("status") else "human"
+```
+
+How the auditor chooses:
 
 ```python
 # financial_auditor, simplified
@@ -220,6 +285,8 @@ before any screening, so its raw text may name a denied party; a reroute screens
   and written into the booking.
 - On a parsed shipment a reroute may change only budget, deadline and transport modes.
   It is screened again and re-quoted.
+- Dangerous goods seen by the reader stay binding if the request is rejected for
+  something else: completing it needs a UN number.
 - A UN number written in the request (`UN1234`, `UN/ID No. 1234`, `UN numbers 1234 plus
   5678` and similar) must be accounted for, whatever read the request. This pattern check
   is a backstop for a model mistake, not the reader, and cannot cover every wording.
@@ -329,7 +396,13 @@ business rule. Each keeps its own checkpoints and mock ledger.
 
 **Compliance and approval**
 - Screening covers party names only (the customer by its ID); no country or goods
-  embargo checks. Matching is exact after normalisation.
+  embargo checks. Matching ignores case, accents, extra spaces and common invisible characters,
+  and is otherwise exact: punctuation, word spacing, spelling variants and aliases are not
+  matched.
+- A name with any character outside printable ASCII once accents are removed (another
+  script, "ø", a curly apostrophe) is a possible match, even when legitimate. A reviewer can clear it,
+  including a deliberate look-alike of a denied name. Look-alikes within ASCII, such as a
+  zero for an "O", are not detected.
 - Lane acceptance of dangerous goods is taken from the routing tool.
 - `reviewer` is free text. There are no approval authority levels, so anyone who can
   resume a run can approve an override or clear a possible match.

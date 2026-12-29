@@ -47,6 +47,18 @@ class UnidentifiedHazard(ValueError):
 class MultipleShipments(ValueError):
     """One request is one booking; choosing which shipment to keep is not ours to do."""
 
+    def __init__(self, detail: str, hazardous: bool = False):
+        super().__init__(detail)
+        self.hazardous = hazardous   # still binds whoever completes the request
+
+
+class Fields(dict):
+    """Extracted fields, and whether the reader saw dangerous goods."""
+
+    def __init__(self, fields: dict, hazardous: bool):
+        super().__init__(fields)
+        self.hazardous = hazardous
+
 
 class NotARequest(Exception):
     """A greeting or a question, so there is nothing to book."""
@@ -96,14 +108,16 @@ def draft_fields(draft: Draft) -> dict:
         raise UnidentifiedHazard("dangerous goods described without a UN number")
     # after the hazard check, which must still bind a reviewer who completes the fields
     if draft.multiple_shipments:
-        raise MultipleShipments("more than one shipment: submit each one separately")
+        raise MultipleShipments("more than one shipment: submit each one separately",
+                                draft.dangerous_goods or bool(draft.hazmat_un_number))
     fields = draft.model_dump(exclude={"intent", "dangerous_goods", "unidentified_hazard",
                                        "multiple_shipments"})
     if fields["hazmat_un_number"]:   # "UN 3480" and "un-3480" mean UN3480
         fields["hazmat_un_number"] = re.sub(r"[\s.-]", "", fields["hazmat_un_number"]).upper()
     named = {str(fields[k]).casefold() for k in ("shipper", "consignee")}
     fields["other_parties"] = [n for n in fields["other_parties"] if n.casefold() not in named]
-    return {k: v for k, v in fields.items() if v not in (None, [])}
+    return Fields({k: v for k, v in fields.items() if v not in (None, [])},
+                  draft.dangerous_goods)
 
 
 def claude_extractor(client: anthropic.Anthropic | None = None) -> Extractor:

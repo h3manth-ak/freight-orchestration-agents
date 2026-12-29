@@ -2,6 +2,7 @@
 
 Run over stdio with:  python -m freight.mcp_server
 """
+import unicodedata
 from typing import Any
 
 from mcp.server.mcpserver import MCPServer
@@ -21,6 +22,22 @@ def _check_countries(*codes: str) -> None:
         raise ToolError(f"unsupported country code: {', '.join(unknown)}")
 
 
+def _fold(name: str) -> str:
+    """Comparable form of a name: no accents, invisible characters or case."""
+    return "".join(c for c in unicodedata.normalize("NFKD", name)
+                   if unicodedata.category(c) not in ("Mn", "Me", "Cf")).casefold()
+
+
+def _verdict(name: str) -> str:
+    folded = _fold(name)
+    if folded in DENIED:
+        return "DENIED"
+    # The lists are plain ASCII. Anything else (a Cyrillic look-alike, a blank or
+    # control character) cannot be compared with them, so a person has to.
+    comparable = folded.isascii() and folded.isprintable()
+    return "CLEAR" if comparable and folded not in REVIEW else "REVIEW"
+
+
 def _faulty(tool: str) -> bool:
     if FAULTS.get(tool, 0) > 0:
         FAULTS[tool] -= 1
@@ -33,9 +50,7 @@ def screen_entities(names: list[str]) -> dict[str, Any]:
     """Screen parties against (mock) global watchlists."""
     if _faulty("screen_entities"):
         return {"unexpected": "shape"}
-    results = [{"name": n,
-                "verdict": "DENIED" if n.lower() in DENIED
-                else "REVIEW" if n.lower() in REVIEW else "CLEAR",
+    results = [{"name": n, "verdict": _verdict(n),
                 "lists_checked": ["MOCK-SDN", "MOCK-EU", "MOCK-UN"]} for n in names]
     return {"results": results}
 
