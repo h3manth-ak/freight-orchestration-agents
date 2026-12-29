@@ -16,7 +16,9 @@ from .parser import Extractor
 from .state import MAX_REROUTES, MAX_RETRIES, RESET, AgentState, Shipment
 
 MAX_REQUEST = 4000   # characters; longer input is refused before any model sees it
-UN_NUMBER = re.compile(r"\bUN[\s-]?([0-9]{4})\b", re.IGNORECASE)
+# UN3480, UN 3480, UN-3480, U.N. 3480, UN No. 3480, UN number: 3480, UN#3480
+UN_NUMBER = re.compile(
+    r"\bU\.?N\.?[\s#:-]*(?:(?:number|num|no)\b\.?[\s#:-]*)?([0-9]{4})\b", re.IGNORECASE)
 
 
 # Mock corporate credit ledger: customer -> available credit (USD).

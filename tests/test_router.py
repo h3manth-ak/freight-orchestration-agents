@@ -1,4 +1,6 @@
-from freight.nodes import MAX_REQUEST, make_router
+import pytest
+
+from freight.nodes import MAX_REQUEST, make_router, un_numbers
 from freight.parser import rule_extractor
 
 REQUEST = ("customer_id: ACME; shipper: Northwind; consignee: Rhine; origin: US; "
@@ -54,3 +56,14 @@ def test_rejected_text_is_kept_for_the_reviewer():
     assert router({"raw_request": "origin: US"})["raw_request"] == "origin: US"
     assert len(router({"raw_request": "x" * 9000})["raw_request"]) == MAX_REQUEST
     assert code(router({"raw_request": ["not", "text"]})) == "INVALID_REQUEST"
+
+
+@pytest.mark.parametrize("spelling", [
+    "UN3480", "UN 3480", "un-3480", "U.N. 3480", "UN No. 3480", "UN number: 3480", "UN#3480"])
+def test_common_un_number_spellings_are_caught(spelling):
+    assert un_numbers(f"batteries {spelling} on pallets") == ["UN3480"]
+
+
+@pytest.mark.parametrize("text", ["run 3480", "UN 34801", "in June 2026", "fun3480"])
+def test_other_numbers_are_not_un_numbers(text):
+    assert un_numbers(text) == []
