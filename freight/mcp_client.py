@@ -67,7 +67,7 @@ def call_tool(tool: str, args: dict, schema: type[T]) -> tuple[T, str]:
     except Exception as exc:  # transport boundary: every failure becomes typed
         raise ToolFailure("MCP_TRANSPORT", repr(exc)) from exc
     if result.is_error or result.structured_content is None:
-        raise ToolFailure("MCP_TOOL_ERROR", str(result.content))
+        raise ToolFailure("MCP_TOOL_ERROR", " ".join(getattr(c, "text", "") for c in result.content))
     try:
         ref = artifacts.put(result.structured_content)
     except OSError as exc:

@@ -5,6 +5,7 @@ Run over stdio with:  python -m freight.mcp_server
 from typing import Any
 
 from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 
 server = MCPServer("freight-tools")
 
@@ -17,7 +18,7 @@ COUNTRIES = {"AE", "CN", "DE", "FR", "GB", "IN", "JP", "NL", "SG", "US"}  # mock
 def _check_countries(*codes: str) -> None:
     unknown = [c for c in codes if c not in COUNTRIES]
     if unknown:
-        raise ValueError(f"unsupported country code: {', '.join(unknown)}")
+        raise ToolError(f"unsupported country code: {', '.join(unknown)}")
 
 
 def _faulty(tool: str) -> bool:

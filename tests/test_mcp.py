@@ -49,7 +49,7 @@ def test_schema_drift_is_reported_with_the_field():
 def test_unknown_country_is_a_tool_error():
     with pytest.raises(ToolFailure) as caught:
         call_tool("find_routes", {**ROUTE_ARGS, "origin": "ZZ"}, Routes)
-    assert caught.value.code == "MCP_TOOL_ERROR"
+    assert caught.value.code == "MCP_TOOL_ERROR" and "ZZ" in caught.value.detail
 
 
 def test_partial_screening_reply_is_refused(monkeypatch):
