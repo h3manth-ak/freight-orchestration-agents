@@ -4,7 +4,8 @@
 2. **Branch:** `feat/…`, `fix/…` or `docs/…` from `main`.
 3. **Commit:** small, single-purpose, in Conventional Commits form.
 4. **Pull request:** links its issue and states how it was verified.
-5. **Review:** findings are recorded on the pull request and resolved before merge.
+5. **Review:** an AI reviewer checks the change; its findings are recorded on the pull
+   request, labelled "AI reviewer", and resolved before merge.
 6. **Merge:** tests pass and the definition of done is met.
 
 ## Definition of done
