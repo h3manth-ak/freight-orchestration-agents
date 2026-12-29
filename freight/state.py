@@ -101,6 +101,7 @@ class AgentState(TypedDict, total=False):
     raw_request: str                  # cleared by Node 1 once parsed
     # Node 1
     declared_un: list[str]            # every UN number in the full request text
+    hazmat_required: bool             # hazardous, but not yet identified
     request_id: str                   # tells a repeat order from a replay
     shipment: dict | None             # Shipment.model_dump()
     # Node 2

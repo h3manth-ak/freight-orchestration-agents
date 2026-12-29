@@ -56,7 +56,13 @@ def test_a_missing_value_is_reported_not_invented():
 
 def test_dangerous_goods_without_a_number_go_to_a_human():
     out = route("some flammable paint", reply={**REPLY, "hazmat_un_number": None})
-    assert out["violations"][0]["code"] == "EXTRACTION_FAILED"
+    assert out["violations"][0]["code"] == "HAZMAT_UNRESOLVED" and out["hazmat_required"]
+
+
+def test_an_invented_un_number_is_not_trusted():
+    out = route("some flammable paint", reply={**REPLY, "hazmat_un_number": "UN1263"})
+    assert out["shipment"] is None and out["hazmat_required"]
+    assert out["violations"][0]["code"] == "HAZMAT_UNRESOLVED"
 
 
 def test_model_dropping_a_written_un_number_is_caught():

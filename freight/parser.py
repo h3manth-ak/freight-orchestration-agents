@@ -28,6 +28,10 @@ so an empty field is safe and a guessed one is not.
   a UN number."""
 
 
+class UnidentifiedHazard(ValueError):
+    """The request describes dangerous goods but gives no UN number."""
+
+
 class Draft(BaseModel):
     """What the model may return. Every value is optional so it never has to invent one;
     `Shipment` does the real validation afterwards."""
@@ -66,7 +70,7 @@ def claude_extractor(client: anthropic.Anthropic | None = None) -> Extractor:
         if response.stop_reason != "end_turn" or draft is None:
             raise RuntimeError(f"no usable reply: {response.stop_reason}")
         if draft.dangerous_goods and not draft.hazmat_un_number:
-            raise ValueError("dangerous goods described without a UN number")
+            raise UnidentifiedHazard("dangerous goods described without a UN number")
         fields = draft.model_dump(exclude={"dangerous_goods"})
         return {k: v for k, v in fields.items() if v not in (None, [])}
 
