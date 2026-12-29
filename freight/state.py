@@ -118,6 +118,6 @@ class AgentState(TypedDict, total=False):
     reroute_count: int
     allowed_modes: list[str]
     # Node 5 / terminal
-    human_decision: dict | None
+    human_decision: dict | None       # last accepted decision
     status: str                       # DISPATCHED | TERMINATED | BLOCKED_SANCTIONS
     dispatch_id: str | None

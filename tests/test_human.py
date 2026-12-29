@@ -1,0 +1,69 @@
+import pytest
+
+from freight import nodes
+
+SHIPMENT = dict(customer_id="ACME", shipper="S", consignee="R", origin="US",
+                destination="DE", cargo="x", weight_kg=1, cargo_value_usd=1,
+                budget_usd=1, deadline_days=1, hazmat_un_number="UN3480")
+WAIVABLE = {"code": "BUDGET_BREACHED", "detail": "", "waivable": True}
+HARD = {"code": "CREDIT_EXCEEDED", "detail": "", "waivable": False}
+
+
+def decide(monkeypatch, decision, **state):
+    monkeypatch.setattr(nodes, "interrupt", lambda payload: decision)
+    return nodes.human_override({"shipment": SHIPMENT, "violations": [WAIVABLE],
+                                 "quote_hash": "q1", "request_id": "r", **state})
+
+
+def refusal(out):
+    assert out["human_decision"] is None
+    return out["errors"][0]["code"]
+
+
+def test_approval_needs_only_waivable_violations():
+    assert "approve_override" in nodes.allowed_actions({"violations": [WAIVABLE]})
+    for violations in ([HARD], [WAIVABLE, HARD], []):
+        assert "approve_override" not in nodes.allowed_actions({"violations": violations})
+
+
+def test_approval_is_bound_to_the_quote(monkeypatch):
+    approve = {"action": "approve_override", "reviewer": "a", "quote_hash": "q1"}
+    assert decide(monkeypatch, approve)["human_decision"] == approve
+    assert refusal(decide(monkeypatch, {**approve, "quote_hash": "old"})) == "STALE_APPROVAL"
+
+
+@pytest.mark.parametrize("decision", [
+    None, "approve", {}, {"action": "terminate"}, {"action": "terminate", "reviewer": " "},
+    {"action": "launch", "reviewer": "a"}])
+def test_bad_decisions_are_refused(monkeypatch, decision):
+    assert refusal(decide(monkeypatch, decision)) == "INVALID_DECISION"
+
+
+def reroute(monkeypatch, updates, **state):
+    return decide(monkeypatch, {"action": "reroute", "reviewer": "a", "updates": updates},
+                  **state)
+
+
+def test_reroute_discards_the_old_plan(monkeypatch):
+    out = reroute(monkeypatch, {"budget_usd": 9}, logistics={"lane": 1},
+                  retry_counts={"logistics": 3})
+    assert out["shipment"]["budget_usd"] == 9 and out["request_id"] == "r"
+    assert out["logistics"] is out["compliance"] is out["quote_hash"] is None
+    assert "__reset__" in out["retry_counts"] and out["reroute_count"] == 1
+
+
+@pytest.mark.parametrize("updates", [
+    {"consignee": "Else"}, {"other_parties": []}, {"hazmat_un_number": None},
+    {"cargo": "toys"}, {"customer_id": "X"}])
+def test_reroute_cannot_change_parties_or_cargo(monkeypatch, updates):
+    assert refusal(reroute(monkeypatch, updates)) == "PROTECTED_FIELD"
+
+
+def test_completing_a_request_cannot_drop_its_hazmat_number(monkeypatch):
+    fields = {**SHIPMENT, "hazmat_un_number": None}
+    out = reroute(monkeypatch, fields, shipment=None, raw_request="batteries UN3480")
+    assert refusal(out) == "HAZMAT_UNRESOLVED"
+
+
+def test_reroutes_are_capped():
+    assert "reroute" not in nodes.allowed_actions({"reroute_count": 2})

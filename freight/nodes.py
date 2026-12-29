@@ -5,11 +5,12 @@ import re
 import uuid
 
 from langchain_core.messages import AIMessage
+from langgraph.types import interrupt
 from pydantic import ValidationError
 
 from .mcp_client import Customs, Routes, ToolFailure, call_tool, screen_parties
 from .parser import Extractor
-from .state import MAX_RETRIES, RESET, AgentState, Shipment
+from .state import MAX_REROUTES, MAX_RETRIES, RESET, AgentState, Shipment
 
 MAX_REQUEST = 4000   # characters; longer input is refused before any model sees it
 UN_NUMBER = re.compile(r"\bUN[\s-]?([0-9]{4})\b", re.IGNORECASE)
@@ -17,6 +18,10 @@ UN_NUMBER = re.compile(r"\bUN[\s-]?([0-9]{4})\b", re.IGNORECASE)
 
 # Mock corporate credit ledger: customer -> available credit (USD).
 CREDIT = {"ACME": 100_000, "SMALLCO": 20_000}
+
+
+# What a reviewer may change on a shipment that has already been parsed.
+REVISABLE = {"budget_usd", "deadline_days"}
 
 
 def fresh_request() -> dict:
@@ -187,3 +192,68 @@ def financial_auditor(state: AgentState) -> dict:
             "quote_hash": hashlib.sha256(quote.encode()).hexdigest()[:16],
             "route": "interrupt_for_human_override" if violations else "dispatch_approved",
             "messages": say(f"Audit: total={total} violations={len(violations)}")}
+
+
+# ---- Node 5 ----------------------------------------------------------------
+def allowed_actions(state: AgentState) -> list[str]:
+    violations = state.get("violations") or []
+    actions = ["terminate"]
+    if (state.get("reroute_count") or 0) < MAX_REROUTES:
+        actions.append("reroute")
+    if violations and all(v["waivable"] for v in violations):
+        actions.append("approve_override")
+    return actions
+
+
+def refused(code: str, detail: str) -> dict:
+    """Record why a decision was not accepted; the graph then pauses again."""
+    return {"human_decision": None,
+            "errors": [{"node": "human", "code": code, "detail": detail, "attempt": 1}]}
+
+
+def replan(state: AgentState, decision: dict) -> dict:
+    """Apply a reviewer's changes and discard everything derived from the old plan."""
+    updates, modes = decision.get("updates") or {}, decision.get("allowed_modes") or []
+    if not isinstance(updates, dict) or not isinstance(modes, list):
+        return refused("INVALID_UPDATES", "updates must be a mapping, allowed_modes a list")
+    current = state.get("shipment")
+    # On a parsed shipment only commercial terms may change. Parties and cargo
+    # (including hazmat) need a new request.
+    locked = sorted(updates.keys() - REVISABLE) if current else []
+    if locked:
+        return refused("PROTECTED_FIELD", f"cannot change {locked}")
+    try:
+        shipment = Shipment.model_validate({**(current or {}), **updates})
+    except ValidationError as exc:
+        return refused("INVALID_UPDATES", str(exc))
+    declared = {"UN" + d for d in UN_NUMBER.findall(state.get("raw_request") or "")}
+    if declared - {shipment.hazmat_un_number}:
+        return refused("HAZMAT_UNRESOLVED", f"request mentions {sorted(declared)}")
+    return {**fresh_request(), "request_id": state.get("request_id"),
+            "human_decision": decision, "shipment": shipment.model_dump(),
+            "raw_request": "", "violations": [], "allowed_modes": modes,
+            "reroute_count": (state.get("reroute_count") or 0) + 1}
+
+
+def human_override(state: AgentState) -> dict:
+    # This node re-runs from the top on resume: no side effects before interrupt().
+    actions = allowed_actions(state)
+    decision = interrupt({
+        "violations": state.get("violations") or [], "allowed_actions": actions,
+        "shipment": state.get("shipment"), "raw_request": state.get("raw_request"),
+        "projected_usd": state.get("total_cost_usd"), "quote_hash": state.get("quote_hash"),
+        "provenance": {k: (state.get(k) or {}).get("ref")
+                       for k in ("screening", "logistics", "compliance")}})
+
+    if not isinstance(decision, dict):
+        return refused("INVALID_DECISION", "decision must be a mapping")
+    action, reviewer = decision.get("action"), decision.get("reviewer")
+    if action not in actions or not isinstance(reviewer, str) or not reviewer.strip():
+        return refused("INVALID_DECISION", f"action {action!r} not permitted or no reviewer")
+    if action == "approve_override":
+        if decision.get("quote_hash") != state.get("quote_hash"):
+            return refused("STALE_APPROVAL", "approval does not match the current quote")
+        return {"human_decision": decision}
+    if action == "terminate":
+        return {"human_decision": decision, "status": "TERMINATED"}
+    return replan(state, decision)
