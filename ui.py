@@ -120,6 +120,11 @@ def stream(payload, flag, fault):
         root.setLevel(level)
 
 
+def md(text) -> str:
+    """Show request-derived text literally: no links, images or maths."""
+    return re.sub(r"([\\`*_\[\]()!<>#$|~])", r"\\\1", str(text))
+
+
 def plain(value):
     """Messages and other objects, as JSON-safe values."""
     return json.loads(json.dumps(value, default=lambda o: getattr(o, "content", str(o))))
@@ -150,10 +155,9 @@ def diagram(trace, paused):
 def decision_panel(pause, values, flag):
     st.warning("Paused for a human decision")
     for item in pause["violations"]:
-        detail = item["detail"].replace("$", "\\$")
-        st.write(f"**{item['code']}**: {detail}")
+        st.write(f"**{item['code']}**: {md(item['detail'])}")
     for item in pause["recent_errors"]:
-        st.error(f"{item['node']} {item['code']}: {item['detail']}")
+        st.error(f"{item['node']} {item['code']}: {md(item['detail'])}")
     key = f"{st.session_state.thread}-{len(st.session_state.trace)}"
     action = st.radio("Action", pause["allowed_actions"], horizontal=True, key="a" + key)
     with st.form("decision" + key):
@@ -219,7 +223,7 @@ def main():
         run({"raw_request": request}, flag, fault)
         st.rerun()
     if st.session_state.failure:
-        st.error(st.session_state.failure)
+        st.error(md(st.session_state.failure))
     if not st.session_state.thread:
         st.info("Run a request to see what happens inside the graph.")
         return

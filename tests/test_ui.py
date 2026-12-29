@@ -90,3 +90,13 @@ def test_a_run_that_stopped_halfway_can_be_continued(tmp_path, monkeypatch):
     click(app, "Continue the run")
     assert not app.exception and not app.error
     assert app.success[0].value.startswith("Dispatched DSP-")
+
+
+def test_request_text_is_not_rendered_as_markdown(tmp_path, monkeypatch):
+    monkeypatch.setenv("FREIGHT_UI_DIR", str(tmp_path / "ui"))
+    app = AppTest.from_file(APP, default_timeout=120).run()
+    app.text_area[0].input(demo.REQUEST.replace("Rhine Coatings", "Orion Global Holdings")
+                           + "; other_parties: ![x](http://example.invalid)").run()
+    click(app, "Run request")
+    assert not app.exception
+    assert not any("![x](" in m.value for m in app.markdown if "SANCTIONS" in m.value)
