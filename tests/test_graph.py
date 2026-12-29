@@ -40,11 +40,41 @@ def test_branches_run_concurrently(monkeypatch):
     assert run()["compliance"]
 
 
-def test_one_failing_branch_does_not_lose_the_other():
-    mcp_server.FAULTS["find_routes"] = 1
+WITHIN_BUDGET = REQUEST.replace("budget_usd: 45000", "budget_usd: 50000")
+
+
+def test_dispatch_approved_route():
+    out = run(WITHIN_BUDGET)
+    assert out["route"] == "dispatch_approved" and out["total_cost_usd"] == 47200
+
+
+def test_budget_breach_route():
     out = run()
-    assert out["compliance"] and not out.get("logistics")
-    assert out["retry_counts"] == {"logistics": 1}
+    assert out["route"] == "interrupt_for_human_override"
+    assert out["violations"][0]["code"] == "BUDGET_BREACHED"
+
+
+@pytest.mark.parametrize("tool,node,healthy", [
+    ("find_routes", "logistics", "assess_customs"),
+    ("assess_customs", "compliance", "find_routes")])
+def test_schema_retry_heals_without_repeating_the_good_branch(monkeypatch, tool, node, healthy):
+    calls = []
+    real = nodes.call_tool
+    monkeypatch.setattr(nodes, "call_tool", lambda *a: calls.append(a[0]) or real(*a))
+    mcp_server.FAULTS[tool] = 2
+    out = run(WITHIN_BUDGET)
+    assert out["route"] == "dispatch_approved" and out["retry_counts"] == {node: 2}
+    assert calls.count(tool) == 3 and calls.count(healthy) == 1
+
+
+@pytest.mark.parametrize("tools", [["find_routes"], ["find_routes", "assess_customs"]])
+def test_retries_are_capped(tools):
+    for tool in tools:
+        mcp_server.FAULTS[tool] = 99
+    out = run()
+    assert out["route"] == "interrupt_for_human_override"
+    assert out["violations"][0]["code"] == "MCP_RETRIES_EXHAUSTED"
+    assert set(out["retry_counts"].values()) == {3}
 
 
 @pytest.mark.parametrize("request_text", [

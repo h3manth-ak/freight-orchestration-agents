@@ -103,7 +103,7 @@ def sanctions_agent(state: AgentState) -> dict:
 
 
 def fanout(state: AgentState) -> dict:
-    """Single entry to 3A/3B, so a later retry can re-trigger both."""
+    """Single entry to 3A/3B, shared by the first pass and every retry."""
     return {}
 
 
