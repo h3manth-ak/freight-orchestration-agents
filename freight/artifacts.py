@@ -7,8 +7,12 @@ import tempfile
 from pathlib import Path
 
 
+# fixed to the project, so the booking ledger does not depend on where you start from
+DEFAULT_DIR = Path(__file__).resolve().parent.parent / ".artifacts"
+
+
 def root() -> Path:
-    path = Path(os.environ.get("ARTIFACT_DIR", ".artifacts"))
+    path = Path(os.environ.get("ARTIFACT_DIR") or DEFAULT_DIR)
     path.mkdir(parents=True, exist_ok=True)
     return path
 

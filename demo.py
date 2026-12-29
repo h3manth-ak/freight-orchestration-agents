@@ -11,6 +11,7 @@ import json
 import os
 import shutil
 import sys
+from pathlib import Path
 
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
@@ -28,6 +29,7 @@ FREE_REQUEST = (
     "batteries (UN3480) from the US to Rhine Coatings in Germany. The cargo is worth "
     "$100,000, our freight budget is $45,000 and it has to arrive within 30 days.")
 CONFIG = {"configurable": {"thread_id": "demo-1"}}
+HERE = Path(__file__).resolve().parent
 
 
 # flag -> (extractor factory, the one variable it may read from .env)
@@ -35,7 +37,7 @@ MODELS = {"--openai": (openai_extractor, "OPENAI_API_KEY"),
           "--claude": (claude_extractor, "ANTHROPIC_API_KEY")}
 
 
-def load_model_key(wanted: str, path: str = ".env") -> None:
+def load_model_key(wanted: str, path: str = str(HERE / ".env")) -> None:
     """Take that one variable, and nothing else, from .env if it is not already set."""
     if wanted in os.environ or not os.path.exists(path):
         return
@@ -46,9 +48,9 @@ def load_model_key(wanted: str, path: str = ".env") -> None:
                 os.environ[name] = value.strip("\"'")
 
 
-def main(argv: list[str], database: str = "checkpoints.sqlite") -> None:
+def main(argv: list[str], database: str = str(HERE / "checkpoints.sqlite")) -> None:
     # the demo keeps its own mock ledger, so resetting it touches nothing else
-    os.environ.setdefault("ARTIFACT_DIR", ".artifacts/demo")
+    os.environ.setdefault("ARTIFACT_DIR", str(HERE / ".artifacts" / "demo"))
     live = len(argv) == 2 and argv[0] == "start" and argv[1] in MODELS
     extract = rule_extractor
     if live:
