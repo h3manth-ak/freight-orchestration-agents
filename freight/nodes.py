@@ -88,6 +88,11 @@ def sanctions_agent(state: AgentState) -> dict:
     return update
 
 
+def fanout(state: AgentState) -> dict:
+    """Single entry to 3A/3B, so a later retry can re-trigger both."""
+    return {}
+
+
 # ---- Node 3A ---------------------------------------------------------------
 def logistics_agent(state: AgentState) -> dict:
     if state.get("logistics"):       # already succeeded: retries do not redo it
