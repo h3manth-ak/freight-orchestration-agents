@@ -35,3 +35,14 @@ def test_llm_extractor_asks_for_the_shipment_schema():
 
     assert llm_extractor(FakeModel())("ship it")["origin"] == "US"
     assert seen["schema"] is Shipment and seen["messages"][1] == ("human", "ship it")
+
+
+@pytest.mark.parametrize("separator", [", hazmat_un_number: ", " | hazmat_un_number: "])
+def test_missed_separator_is_refused(separator):
+    with pytest.raises(ValueError):
+        rule_extractor(f"cargo: batteries{separator}UN3480")
+
+
+def test_any_line_break_separates_fields():
+    assert rule_extractor("origin: US\rdestination: DE") == {
+        "origin": "US", "destination": "DE"}

@@ -27,10 +27,11 @@ def rule_extractor(text: str) -> dict:
     raises, and unknown keys are left for `Shipment` to reject.
     """
     fields: dict[str, str] = {}
-    for part in filter(str.strip, re.split(r"[;\n]", text)):
+    for part in filter(str.strip, re.split(r";", "; ".join(text.splitlines()))):
         key, colon, value = part.partition(":")
         key = key.strip()
-        if not colon or key in fields:
+        # a second "name:" inside a value means a separator was missed
+        if not colon or key in fields or re.search(r"[A-Za-z_]\s*:", value):
             raise ValueError(f"unreadable or repeated field: {part.strip()[:60]!r}")
         fields[key] = value.strip()
     return fields

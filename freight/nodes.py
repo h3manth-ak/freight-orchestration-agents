@@ -1,4 +1,6 @@
 """Graph nodes. Money and compliance decisions are plain code, never LLM output."""
+import re
+
 from langchain_core.messages import AIMessage
 from pydantic import ValidationError
 
@@ -7,6 +9,7 @@ from .parser import Extractor
 from .state import MAX_RETRIES, AgentState, Shipment
 
 MAX_REQUEST = 4000   # characters; longer input is refused before any model sees it
+UN_NUMBER = re.compile(r"\bUN[\s-]?([0-9]{4})\b", re.IGNORECASE)
 
 
 def say(text: str) -> list:
@@ -35,6 +38,10 @@ def make_router(extract: Extractor):
             return reject("INCOMPLETE_REQUEST", f"missing/invalid: {fields}")
         except Exception as exc:   # model or parser boundary: fail to a human
             return reject("EXTRACTION_FAILED", f"{type(exc).__name__}: {exc}")
+        # whoever extracted it, every UN number in the text must be accounted for
+        declared = {"UN" + digits for digits in UN_NUMBER.findall(text)}
+        if declared - {shipment.hazmat_un_number}:
+            return reject("HAZMAT_UNRESOLVED", f"UN numbers not captured: {sorted(declared)}")
         return {"shipment": shipment.model_dump(), "raw_request": "", "violations": [],
                 "messages": say(f"Parsed {shipment.origin}->{shipment.destination}")}
 

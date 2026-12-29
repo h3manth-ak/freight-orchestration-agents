@@ -41,3 +41,10 @@ def test_extractor_crash_goes_to_a_human():
         raise TimeoutError("model timed out")
 
     assert code(make_router(crash)({"raw_request": "x: y"})) == "EXTRACTION_FAILED"
+
+
+def test_un_number_outside_the_hazmat_field_is_not_lost():
+    text = REQUEST.replace("hazmat_un_number: UN3480", "").replace(
+        "cargo: batteries", "cargo: batteries UN 3480")
+    out = router({"raw_request": text})
+    assert out["shipment"] is None and code(out) == "HAZMAT_UNRESOLVED"
