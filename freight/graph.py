@@ -18,7 +18,8 @@ def build_graph(checkpointer=None, extract: Extractor = rule_extractor):
     g.add_node("dispatch", nodes.dispatch)
 
     g.add_edge(START, "router")
-    g.add_conditional_edges("router", routing.after_router, ["sanctions", "human"])
+    g.add_conditional_edges("router", routing.after_router,
+                            {"sanctions": "sanctions", "human": "human", "end": END})
     g.add_conditional_edges("sanctions", routing.after_sanctions,
                             {"fanout": "fanout", "human": "human", "blocked": END})
     g.add_edge("fanout", "logistics_3a")

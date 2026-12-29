@@ -124,5 +124,5 @@ class AgentState(TypedDict, total=False):
     refusal: dict | None              # why the last decision was not accepted
     decisions: list[dict]             # every accepted decision, with what it changed
     cleared_parties: list[str]        # possible matches a reviewer cleared
-    status: str                       # DISPATCHED | TERMINATED | BLOCKED_SANCTIONS
+    status: str                       # DISPATCHED | TERMINATED | BLOCKED_SANCTIONS | ANSWERED
     dispatch_id: str | None

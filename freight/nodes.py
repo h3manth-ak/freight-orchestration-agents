@@ -16,7 +16,7 @@ from pydantic import ValidationError
 
 from . import artifacts
 from .mcp_client import Customs, Routes, ToolFailure, call_tool, screen_parties
-from .parser import Extractor, UnidentifiedHazard
+from .parser import Extractor, NotARequest, UnidentifiedHazard
 from .state import MAX_REROUTES, MAX_RETRIES, RESET, AgentState, Shipment
 
 MAX_REQUEST = 4000   # characters; longer input is refused before any model sees it
@@ -38,6 +38,20 @@ UN_NUMBER = re.compile(
     r"(?:(?:\b|(?<=[0-9]x))U\.?\s*N\.?|\bUnited\s+Nations\b)"   # "4xUN3480" too
     rf"(?:\s*/\s*(?:ID|NA)\b)?{_SEP}{_WORDS}"
     rf"({_ONE}(?:{_NOTE}\s*{_JOIN}\s*(?:UN\s*{_ONE}|{_ONE}{_FIGURE}))*)", re.IGNORECASE)
+
+
+# Fixed text: the model only says which kind of message it was, never what to reply.
+REPLIES = {
+    "about_assistant": (
+        "I handle cross-border freight requests. I screen every named party, find a lane, "
+        "work out duties and dangerous-goods documents, check credit and budget, and pause "
+        "for a person when something needs approval. Tell me your account name, who is "
+        "sending what to whom, the two countries, weight, cargo value, budget in US "
+        "dollars, deadline in days and any UN number."),
+    "off_topic": (
+        "I can only help with freight requests, so I can't answer that. Ask what I can do, "
+        "or describe a shipment."),
+}
 
 
 # Mock corporate credit ledger: customer -> available credit (USD).
@@ -129,6 +143,10 @@ def make_router(extract: Extractor):
             return reject("INVALID_REQUEST", f"empty or over {MAX_REQUEST} characters", text)
         try:
             shipment = Shipment.model_validate(extract(text))
+        except NotARequest as exc:
+            return {**fresh_request(), "shipment": None, "raw_request": "", "declared_un": [],
+                    "violations": [], "status": "ANSWERED",
+                    "messages": say(REPLIES[exc.kind])}
         except ValidationError as exc:
             fields = ", ".join(".".join(map(str, e["loc"])) or "request" for e in exc.errors())
             return reject("INCOMPLETE_REQUEST", f"missing/invalid: {fields}", text)

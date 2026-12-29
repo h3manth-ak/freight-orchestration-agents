@@ -8,7 +8,7 @@ import pytest
 from freight.nodes import make_router
 from freight.parser import claude_extractor
 
-REPLY = dict(customer_id="ACME", shipper="Northwind", consignee="Rhine", other_parties=[],
+REPLY = dict(intent="freight_request", customer_id="ACME", shipper="Northwind", consignee="Rhine", other_parties=[],
              origin="US", destination="DE", cargo="batteries", weight_kg=12000,
              cargo_value_usd=100000, budget_usd=45000, deadline_days=30,
              hazmat_un_number="UN3480", dangerous_goods=True,

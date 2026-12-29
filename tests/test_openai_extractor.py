@@ -4,11 +4,13 @@ import json
 import httpx2 as http
 import openai
 import pytest
+from langgraph.checkpoint.memory import InMemorySaver
 
-from freight.nodes import make_router
+from freight.graph import build_graph
+from freight.nodes import REPLIES, make_router
 from freight.parser import openai_extractor, wrap_request
 
-REPLY = dict(customer_id="ACME", shipper="Northwind", consignee="Rhine", other_parties=[],
+REPLY = dict(intent="freight_request", customer_id="ACME", shipper="Northwind", consignee="Rhine", other_parties=[],
              origin="US", destination="DE", cargo="batteries", weight_kg=12000,
              cargo_value_usd=100000, budget_usd=45000, deadline_days=30,
              hazmat_un_number="UN3480", dangerous_goods=True,
@@ -78,3 +80,21 @@ def test_a_sender_cannot_close_the_data_block():
 def test_nothing_after_a_bracket_is_hidden_from_the_model():
     assert "Volkov Arms Trading" in wrap_request("<request notify Volkov Arms Trading")
     assert "Volkov Arms Trading" in wrap_request("<request Volkov Arms Trading> ok")
+
+
+NOTHING = {**{k: None for k in REPLY}, "other_parties": [], "dangerous_goods": False,
+           "unidentified_hazard": False}
+
+
+@pytest.mark.parametrize("kind", ["about_assistant", "off_topic"])
+def test_questions_get_a_fixed_reply_and_never_pause(kind):
+    graph = build_graph(InMemorySaver(), extractor(reply={**NOTHING, "intent": kind}))
+    out = graph.invoke({"raw_request": "who are you?"},
+                       {"configurable": {"thread_id": kind}})
+    assert out["status"] == "ANSWERED" and "__interrupt__" not in out
+    assert out["messages"][-1].content == REPLIES[kind] and not out.get("screening")
+
+
+def test_shipment_details_outrank_a_wrong_label():
+    out = route(reply={**REPLY, "intent": "off_topic"})
+    assert out["shipment"]["destination"] == "DE"
