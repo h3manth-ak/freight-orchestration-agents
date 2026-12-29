@@ -402,8 +402,13 @@ def dispatch(state: AgentState) -> dict:
         handle, temp = tempfile.mkstemp(dir=record_path.parent, suffix=".tmp")
         try:
             with os.fdopen(handle, "w") as record:
+                customs = state.get("compliance") or {}
                 json.dump({"shipment": state["shipment"], "total_usd": state["total_cost_usd"],
-                           "approval": decision or None, "screening_ref": screening_ref}, record)
+                           "lane": (state.get("logistics") or {}).get("lane"),
+                           **{k: customs.get(k) for k in
+                              ("duty_usd", "hazmat_surcharge_usd", "documents")},
+                           "approval": decision or None, "screening_ref": screening_ref,
+                           "decisions": state.get("decisions") or []}, record)
             os.link(temp, record_path)
         except FileExistsError:
             pass   # a replay of this step

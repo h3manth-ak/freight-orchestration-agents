@@ -1,3 +1,4 @@
+import json
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -78,3 +79,15 @@ def test_concurrent_orders_cannot_overdraw_the_credit(monkeypatch):
     with ThreadPoolExecutor(2) as pool:
         results = list(pool.map(dispatch, orders))
     assert sorted(r.get("status") or "HELD" for r in results) == ["DISPATCHED", "HELD"]
+
+
+def test_record_describes_the_booking():
+    state = {**STATE, "logistics": {"lane": {"lane_id": "SEA-7", "mode": "sea"}},
+             "compliance": {"duty_usd": 2, "hazmat_surcharge_usd": 1,
+                            "documents": ["dangerous_goods_declaration"]},
+             "decisions": [{"action": "reroute", "changes": {"budget_usd": [1, 9]}}]}
+    path = artifacts.root() / "dispatch" / f"{dispatch(state)['dispatch_id']}.json"
+    record = json.loads(path.read_text())
+    assert record["lane"]["mode"] == "sea" and record["duty_usd"] == 2
+    assert record["documents"] == ["dangerous_goods_declaration"]
+    assert record["decisions"] == state["decisions"]
