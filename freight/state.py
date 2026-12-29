@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 MAX_MESSAGES = 12   # rolling window of conversational context
 MAX_ERRORS = 10     # rolling window of error history
+MAX_DETAIL = 200    # characters kept per error
 MAX_RETRIES = 3     # per MCP-backed node
 MAX_REROUTES = 2    # human-initiated replans per thread
 RESET = "__reset__"
@@ -19,11 +20,16 @@ def bounded_messages(old: list, new: list) -> list:
 
 
 def bounded_errors(old: list, new: list) -> list:
-    return (old + new)[-MAX_ERRORS:]
+    capped = [{**e, "detail": e["detail"][:MAX_DETAIL]} for e in new]
+    return (old + capped)[-MAX_ERRORS:]
 
 
 def add_counts(old: dict, new: dict) -> dict:
-    """Adds increments, so parallel branches can write in the same superstep."""
+    """Adds increments, so parallel branches can write in the same superstep.
+
+    An update containing RESET clears every counter, so only a node that runs
+    alone may send it.
+    """
     if RESET in new:
         return {}
     return {k: old.get(k, 0) + new.get(k, 0) for k in old.keys() | new.keys()}

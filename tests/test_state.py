@@ -2,8 +2,8 @@ import pytest
 from langchain_core.messages import AIMessage, RemoveMessage
 from pydantic import ValidationError
 
-from freight.state import (MAX_ERRORS, MAX_MESSAGES, RESET, Shipment, add_counts,
-                           bounded_errors, bounded_messages)
+from freight.state import (MAX_DETAIL, MAX_ERRORS, MAX_MESSAGES, RESET, AgentState,
+                           Shipment, add_counts, bounded_errors, bounded_messages)
 
 
 def test_messages_are_windowed():
@@ -17,9 +17,15 @@ def test_messages_can_be_removed_by_id():
     assert bounded_messages(old, [RemoveMessage(id="1")]) == []
 
 
-def test_error_history_keeps_newest():
-    out = bounded_errors(list(range(MAX_ERRORS)), [99])
-    assert len(out) == MAX_ERRORS and out[-1] == 99 and out[0] == 1
+def error(detail):
+    return {"node": "n", "code": "c", "detail": detail, "attempt": 1}
+
+
+def test_error_history_keeps_newest_and_caps_detail():
+    old = [error(str(i)) for i in range(MAX_ERRORS)]
+    out = bounded_errors(old, [error("z" * 999)])
+    assert len(out) == MAX_ERRORS and out[0]["detail"] == "1"
+    assert len(out[-1]["detail"]) == MAX_DETAIL
 
 
 def test_counts_accumulate_across_branches():
