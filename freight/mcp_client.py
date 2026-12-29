@@ -1,9 +1,9 @@
 """MCP call boundary: call, validate, offload raw payload, return a projection."""
 import asyncio
-from typing import Literal, TypeVar
+from typing import Annotated, Literal, TypeVar
 
 from mcp import Client
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from . import artifacts
 from .mcp_server import server
@@ -19,37 +19,44 @@ class ToolFailure(Exception):
         self.code, self.detail = code, detail[:200]
 
 
-class ScreenHit(BaseModel):
+class Reply(BaseModel):
+    """No type coercion: false or "5" is not an amount. Extra fields are dropped."""
+    model_config = ConfigDict(strict=True)
+
+
+class ScreenHit(Reply):
     name: str
     verdict: Literal["CLEAR", "REVIEW", "DENIED"]
 
 
-class ScreenResult(BaseModel):
-    results: list[ScreenHit] = Field(min_length=1)
+class ScreenResult(Reply):
+    results: list[ScreenHit] = Field(min_length=1, max_length=20)
 
 
-class Lane(BaseModel):
-    lane_id: str
-    mode: str
+class Lane(Reply):
+    lane_id: str = Field(max_length=40)
+    mode: str = Field(max_length=20)
     cost_usd: int = Field(gt=0)
     transit_days: int = Field(gt=0)
 
 
-class Routes(BaseModel):
-    lanes: list[Lane]
+class Routes(Reply):
+    lanes: list[Lane] = Field(max_length=50)
 
 
-class Customs(BaseModel):
+class Customs(Reply):
     duty_usd: int = Field(ge=0)
     hazmat_surcharge_usd: int = Field(ge=0)
-    documents: list[str]
+    documents: list[Annotated[str, Field(max_length=80)]] = Field(max_length=30)
 
 
 T = TypeVar("T", bound=BaseModel)
 
 
 async def _call(tool: str, args: dict):
-    async with Client(TARGET, read_timeout_seconds=30) as client:
+    # Our Pydantic models are the only validator, so drift is reported as drift.
+    async with Client(TARGET, read_timeout_seconds=30,
+                      validate_tool_results=False) as client:
         return await client.call_tool(tool, args)
 
 
@@ -69,7 +76,7 @@ def call_tool(tool: str, args: dict, schema: type[T]) -> tuple[T, str]:
         return schema.model_validate(result.structured_content), ref
     except ValidationError as exc:
         fields = ", ".join(".".join(map(str, e["loc"])) for e in exc.errors())
-        raise ToolFailure("MCP_SCHEMA_MISMATCH", f"invalid fields: {fields} ({ref})") from exc
+        raise ToolFailure("MCP_SCHEMA_MISMATCH", f"{ref} invalid fields: {fields}") from exc
 
 
 def screen_parties(names: list[str]) -> tuple[ScreenResult, str]:

@@ -1,4 +1,8 @@
+import sys
+
 import pytest
+from mcp import StdioServerParameters
+from pydantic import ValidationError
 
 from freight import artifacts, mcp_client, mcp_server
 from freight.mcp_client import (Customs, Routes, ScreenResult, ToolFailure,
@@ -63,3 +67,34 @@ def test_store_failure_is_typed(tmp_path, monkeypatch):
     with pytest.raises(ToolFailure) as caught:
         call_tool("find_routes", ROUTE_ARGS, Routes)
     assert caught.value.code == "ARTIFACT_STORE"
+
+
+@pytest.mark.parametrize("bad", [False, "61000"])
+def test_amounts_are_not_coerced(bad):
+    with pytest.raises(ValidationError):
+        Customs.model_validate({"duty_usd": bad, "hazmat_surcharge_usd": 0, "documents": []})
+
+
+@pytest.mark.parametrize("tool,schema,args", [
+    ("screen_entities", ScreenResult, {"names": ["Acme"]}),
+    ("assess_customs", Customs, CUSTOMS_ARGS),
+    ("find_routes", Routes, ROUTE_ARGS)])
+def test_mismatch_detail_keeps_a_usable_ref(tool, schema, args):
+    mcp_server.FAULTS[tool] = 1
+    with pytest.raises(ToolFailure) as caught:
+        call_tool(tool, args, schema)
+    assert artifacts.get(caught.value.detail.split()[0])
+
+
+def test_unreachable_server_is_a_transport_failure(monkeypatch):
+    monkeypatch.setattr(mcp_client, "TARGET", "http://127.0.0.1:1/mcp")
+    with pytest.raises(ToolFailure) as caught:
+        call_tool("find_routes", ROUTE_ARGS, Routes)
+    assert caught.value.code == "MCP_TRANSPORT"
+
+
+def test_works_over_stdio(monkeypatch):
+    monkeypatch.setattr(mcp_client, "TARGET", StdioServerParameters(
+        command=sys.executable, args=["-m", "freight.mcp_server"]))
+    routes, _ = call_tool("find_routes", ROUTE_ARGS, Routes)
+    assert routes.lanes
