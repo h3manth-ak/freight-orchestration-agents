@@ -85,6 +85,8 @@ def test_every_listed_un_number_is_caught(text):
 
 @pytest.mark.parametrize("text,found", [
     ("UN3480, 1200 kg", ["UN3480"]),
+    ("UN1263, 2000 litres", ["UN1263"]),
+    ("UN1263, 500 L and 2000 gallons", ["UN1263"]),
     ("UN3480 and 1500 lbs of cells", ["UN3480"]),
     ("UN3480, 2500 USD surcharge", ["UN3480"]),
     ("UN numbers 3480, 3090", ["UN3090", "UN3480"]),

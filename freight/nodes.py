@@ -24,7 +24,8 @@ MAX_REQUEST = 4000   # characters; longer input is refused before any model sees
 _SEP = r"[\s#:=().\[\]\-\u2010-\u2015\u2212]*"
 # a listed number is not a UN number if it is plainly a weight, a price or a duration
 _FIGURE = (r"(?!\.[0-9])(?!\s*(?:kg|kgs|kilos?|kilograms?|t|tonnes?|tons?|lbs?|pounds?|usd|"
-           r"eur|dollars?|euros?|days?|weeks?)\b)")
+           r"eur|dollars?|euros?|days?|weeks?|litres?|liters?|ltrs?|l|ml|gallons?|gal|m3|m\u00b3|"
+           r"cbm|cubic|metric|mt|grams?|g)\b)")
 _WORDS = rf"(?:(?:numbers?|num|nos?|nr|code|id|is|are|s)(?![a-z]){_SEP})*"
 _ONE = r"[0-9]{4}(?:['\u2019]?s(?![a-z]))?(?![0-9a-z])"   # also the plural "3480s"
 _JOIN = (r"(?:[,;]\s*(?:and\b|or\b|plus\b|&)?|[/&+]|and\b(?:\s+also\b)?|or\b|plus\b|"
