@@ -279,7 +279,7 @@ def test_extraction_can_be_retried_after_an_outage():
 
     def flaky(text):
         calls.append(text)
-        if len(calls) == 1:
+        if len(calls) < 3:
             raise RuntimeError("model unavailable")
         return rule_extractor(text)
 
@@ -288,5 +288,6 @@ def test_extraction_can_be_retried_after_an_outage():
     out = graph.invoke({"raw_request": REQUEST}, config)
     assert "retry_extraction" in out["__interrupt__"][0].value["allowed_actions"]
     out = graph.invoke(Command(resume={"action": "retry_extraction", "reviewer": "a"}), config)
-    assert calls == [REQUEST, REQUEST] and out["shipment"]["budget_usd"] == 45000
-    assert out["decisions"][-1]["action"] == "retry_extraction"
+    out = graph.invoke(Command(resume={"action": "retry_extraction", "reviewer": "b"}), config)
+    assert calls == [REQUEST] * 3 and out["shipment"]["budget_usd"] == 45000
+    assert [d["reviewer"] for d in out["decisions"]] == ["a", "b"]

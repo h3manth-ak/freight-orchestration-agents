@@ -111,7 +111,7 @@ def make_router(extract: Extractor):
                 "violations": [violation(code, detail)],
                 "messages": say(f"Cannot parse request: {detail[:200]}")}
 
-    def input_router(state: AgentState) -> dict:
+    def read(state: AgentState) -> dict:
         text = state.get("raw_request") or ""
         if not isinstance(text, str):
             return reject("INVALID_REQUEST", "request is not text", "")
@@ -134,11 +134,15 @@ def make_router(extract: Extractor):
         if shipment.hazmat_un_number and shipment.hazmat_un_number not in declared:
             found = f"{shipment.hazmat_un_number} is not written in the request"
             return {**reject("HAZMAT_UNRESOLVED", found, text), "hazmat_required": True}
-        kept = state.get("decisions") or []
-        if (state.get("human_decision") or {}).get("action") != "retry_extraction":
-            kept = []
-        return {**fresh_request(), "decisions": kept, "declared_un": declared, "shipment": shipment.model_dump(), "raw_request": "", "violations": [],
+        return {**fresh_request(), "declared_un": declared, "shipment": shipment.model_dump(), "raw_request": "", "violations": [],
                 "messages": say(f"Parsed {shipment.origin}->{shipment.destination}")}
+
+    def input_router(state: AgentState) -> dict:
+        out = read(state)
+        # a retry is the same request: keep its decision history, whatever the result
+        if (state.get("human_decision") or {}).get("action") == "retry_extraction":
+            out["decisions"] = state.get("decisions") or []
+        return out
 
     return input_router
 
