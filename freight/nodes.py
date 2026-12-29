@@ -158,13 +158,14 @@ def compliance_agent(state: AgentState) -> dict:
 def financial_auditor(state: AgentState) -> dict:
     """Fan-in barrier. Decides the route; the edge function only reads it."""
     failed = [n for n in ("logistics", "compliance") if not state.get(n)]
+    no_quote = {"total_cost_usd": None, "quote_hash": None}
     if failed:
         counts = state.get("retry_counts", {})
         exhausted = [n for n in failed if counts.get(n, 0) >= MAX_RETRIES]
         if exhausted:
-            return {"route": "interrupt_for_human_override",
+            return {"route": "interrupt_for_human_override", **no_quote,
                     "violations": [violation("MCP_RETRIES_EXHAUSTED", ", ".join(exhausted))]}
-        return {"route": "trigger_mcp_schema_retry", "violations": []}
+        return {"route": "trigger_mcp_schema_retry", "violations": [], **no_quote}
 
     s, lane, customs = state["shipment"], state["logistics"]["lane"], state["compliance"]
     violations, total = [], None

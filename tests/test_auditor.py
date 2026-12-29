@@ -45,3 +45,10 @@ def test_missing_branch_is_retried_then_escalated():
         out = audit(customs=None, retry_counts={"compliance": count})
         assert out["route"] == route
     assert codes(out) == {"MCP_RETRIES_EXHAUSTED": False}
+
+
+def test_an_earlier_quote_does_not_survive_a_failed_audit():
+    for count in (1, 3):
+        out = audit(customs=None, retry_counts={"compliance": count},
+                    total_cost_usd=1, quote_hash="old")
+        assert out["total_cost_usd"] is None and out["quote_hash"] is None
