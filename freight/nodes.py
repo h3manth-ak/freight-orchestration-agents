@@ -114,7 +114,9 @@ def logistics_agent(state: AgentState) -> dict:
         return failure("logistics", exc, state)
 
     allowed = state.get("allowed_modes") or []
-    lanes = [ln for ln in routes.lanes if not allowed or ln.mode in allowed]
+    lanes = [ln for ln in routes.lanes
+             if (not allowed or ln.mode in allowed)
+             and (ln.accepts_dg or not s["hazmat_un_number"])]
     in_time = [ln for ln in lanes if ln.transit_days <= s["deadline_days"]]
     # cheapest lane that meets the deadline; else the cheapest, for the auditor to flag
     best = min(in_time or lanes, key=lambda ln: (ln.cost_usd, ln.transit_days), default=None)

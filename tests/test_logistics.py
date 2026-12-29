@@ -47,3 +47,9 @@ def test_failure_is_counted_and_recorded():
 def test_completed_branch_is_not_repeated():
     mcp_server.FAULTS["find_routes"] = 1
     assert route(logistics={"lane": None}) == {} and mcp_server.FAULTS["find_routes"] == 1
+
+
+def test_dangerous_goods_only_travel_on_lanes_that_accept_them():
+    hazmat = {"hazmat_un_number": "UN3480", "deadline_days": 5}
+    assert lane(route(hazmat)) == "SEA-7"        # AIR-1 is faster but refuses them
+    assert route(hazmat, allowed_modes=["air"])["logistics"]["lane"] is None

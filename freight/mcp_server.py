@@ -47,9 +47,12 @@ def find_routes(origin: str, destination: str, weight_kg: int, hazmat: bool) -> 
     if _faulty("find_routes"):
         return {"lanes": "schema drift: expected a list"}
     lanes = [
-        {"lane_id": "AIR-1", "mode": "air", "cost_usd": 61000, "transit_days": 4},
-        {"lane_id": "SEA-7", "mode": "sea", "cost_usd": 38500, "transit_days": 19},
-        {"lane_id": "RAIL-3", "mode": "rail", "cost_usd": 40100, "transit_days": 24},
+        {"lane_id": "AIR-1", "mode": "air", "cost_usd": 61000, "transit_days": 4,
+         "accepts_dg": False},
+        {"lane_id": "SEA-7", "mode": "sea", "cost_usd": 38500, "transit_days": 19,
+         "accepts_dg": True},
+        {"lane_id": "RAIL-3", "mode": "rail", "cost_usd": 40100, "transit_days": 24,
+         "accepts_dg": True},
     ]
     for lane in lanes:   # bulky telemetry that must never reach graph state
         lane["telemetry"] = [{"waypoint": i, "note": "x" * 80} for i in range(200)]
