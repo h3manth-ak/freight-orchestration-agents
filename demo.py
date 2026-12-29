@@ -6,6 +6,7 @@
 Run the two commands separately: state survives in checkpoints.sqlite.
 """
 import json
+import os
 import shutil
 import sys
 
@@ -23,6 +24,8 @@ CONFIG = {"configurable": {"thread_id": "demo-1"}}
 
 
 def main(argv: list[str], database: str = "checkpoints.sqlite") -> None:
+    # the demo keeps its own mock ledger, so resetting it touches nothing else
+    os.environ.setdefault("ARTIFACT_DIR", ".artifacts/demo")
     with SqliteSaver.from_conn_string(database) as saver:
         graph = build_graph(saver)
         if argv == ["start"]:
