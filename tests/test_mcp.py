@@ -98,3 +98,16 @@ def test_works_over_stdio(monkeypatch):
         command=sys.executable, args=["-m", "freight.mcp_server"]))
     routes, _ = call_tool("find_routes", ROUTE_ARGS, Routes)
     assert routes.lanes
+
+
+def test_a_reply_without_structured_content_is_retryable(monkeypatch):
+    class TextOnly:
+        is_error, structured_content, content = False, None, []
+
+    async def reply(tool, args):
+        return TextOnly()
+
+    monkeypatch.setattr(mcp_client, "_call", reply)
+    with pytest.raises(ToolFailure) as caught:
+        call_tool("find_routes", ROUTE_ARGS, Routes)
+    assert caught.value.code == "MCP_SCHEMA_MISMATCH"

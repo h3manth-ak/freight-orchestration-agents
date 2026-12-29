@@ -226,3 +226,26 @@ def test_malformed_resume_values_pause_again(decision):
     # LangGraph reads {} as "resume nothing", so only other values reach the node
     if decision != {}:
         assert out["errors"][-1]["code"] == "INVALID_DECISION"
+
+
+def test_rejected_input_is_not_retried(monkeypatch):
+    calls = []
+    real = nodes.call_tool
+    monkeypatch.setattr(nodes, "call_tool", lambda *a: calls.append(a[0]) or real(*a))
+    out = run(WITHIN_BUDGET.replace("destination: DE", "destination: ZZ"))
+    assert paused(out)["violations"][0]["code"] == "MCP_RETRIES_EXHAUSTED"
+    assert sorted(calls) == ["assess_customs", "find_routes"]
+
+
+def test_an_outage_at_dispatch_does_not_strand_the_order():
+    graph, config, _ = start()
+    for _ in range(2):   # use up both reroutes
+        out = resume(graph, config, action="reroute")
+    mcp_server.FAULTS["screen_entities"] = 3
+    out = resume(graph, config, action="approve_override",
+                 quote_hash=paused(out)["quote_hash"])
+    assert "reroute" in paused(out)["allowed_actions"]
+    out = resume(graph, config, action="reroute")
+    out = resume(graph, config, action="approve_override",
+                 quote_hash=paused(out)["quote_hash"])
+    assert out["status"] == "DISPATCHED" and out["reroute_count"] == 2

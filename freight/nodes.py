@@ -4,7 +4,9 @@ import json
 import os
 import re
 import tempfile
+import unicodedata
 import uuid
+from pathlib import Path
 
 from langchain_core.messages import AIMessage
 from langgraph.types import interrupt
@@ -16,7 +18,11 @@ from .parser import Extractor
 from .state import MAX_REROUTES, MAX_RETRIES, RESET, AgentState, Shipment
 
 MAX_REQUEST = 4000   # characters; longer input is refused before any model sees it
-UN_NUMBER = re.compile(r"\bUN[\s-]?([0-9]{4})\b", re.IGNORECASE)
+# UN3480, U.N. 3480, UNNo3480, "UN numbers 3480, 3090", with any dash or bracket
+_SEP = r"[\s#:().\[\]\-\u2010-\u2015\u2212]*"
+UN_NUMBER = re.compile(
+    rf"\bU\.?\s*N\.?{_SEP}(?:(?:numbers?|num|nos?|nr)(?![a-z]){_SEP})?"
+    r"([0-9]{4}(?:\s*[,/&]\s*(?:UN\s*)?[0-9]{4})*)\b", re.IGNORECASE)
 
 
 # Mock corporate credit ledger: customer -> available credit (USD).
@@ -36,8 +42,28 @@ def fresh_request() -> dict:
             "route": None, "retry_counts": {RESET: 1}}
 
 
+def ledger() -> Path:
+    path = artifacts.root() / "dispatch"
+    path.mkdir(exist_ok=True)
+    return path
+
+
+def available_credit(customer_id: str) -> int:
+    """Limit minus what is already booked. Unknown customer: no credit."""
+    booked = 0
+    for path in ledger().glob("*.json"):
+        record = json.loads(path.read_text())
+        if record["shipment"].get("customer_id") == customer_id:
+            booked += record["total_usd"]
+    return CREDIT.get(customer_id, 0) - booked
+
+
 def un_numbers(text: str) -> list[str]:
-    return sorted({"UN" + digits for digits in UN_NUMBER.findall(text)})
+    # full-width characters and invisible ones must not hide a number
+    plain = "".join(c for c in unicodedata.normalize("NFKC", text)
+                    if unicodedata.category(c) != "Cf")
+    return sorted({"UN" + digits for found in UN_NUMBER.findall(plain)
+                   for digits in re.findall(r"[0-9]{4}", found)})
 
 
 def say(text: str) -> list:
@@ -50,7 +76,9 @@ def violation(code: str, detail: str, waivable: bool = False) -> dict:
 
 def failure(node: str, exc: ToolFailure, state: AgentState) -> dict:
     attempt = state.get("retry_counts", {}).get(node, 0) + 1
-    return {"retry_counts": {node: 1},
+    # the tool rejected the input itself: asking again cannot help
+    spent = MAX_RETRIES - attempt + 1 if exc.code == "MCP_TOOL_ERROR" else 1
+    return {"retry_counts": {node: spent},
             "errors": [{"node": node, "code": exc.code, "detail": exc.detail, "attempt": attempt}]}
 
 
@@ -59,7 +87,7 @@ def make_router(extract: Extractor):
     def reject(code: str, detail: str, text: str) -> dict:
         # nothing was parsed, so keep the (capped) text for the human reviewer
         return {**fresh_request(), "shipment": None, "raw_request": text[:MAX_REQUEST],
-                "declared_un": un_numbers(text),   # from the full text, not the kept part
+                "declared_un": un_numbers(text)[:10],   # from the full text, not the kept part
                 "violations": [violation(code, detail)],
                 "messages": say(f"Cannot parse request: {detail[:200]}")}
 
@@ -187,7 +215,7 @@ def financial_auditor(state: AgentState) -> dict:
         violations.append(violation("NO_VALID_LANE", "no lane matches the constraints"))
     else:
         total = lane["cost_usd"] + customs["duty_usd"] + customs["hazmat_surcharge_usd"]
-        credit = CREDIT.get(s["customer_id"], 0)   # unknown customer: no credit
+        credit = available_credit(s["customer_id"])
         if total > credit:
             violations.append(violation("CREDIT_EXCEEDED", f"${total:,} > credit ${credit:,}"))
         if total > s["budget_usd"]:
@@ -204,10 +232,16 @@ def financial_auditor(state: AgentState) -> dict:
 
 
 # ---- Node 5 ----------------------------------------------------------------
+def screening_outage(state: AgentState) -> bool:
+    codes = {v["code"] for v in state.get("violations") or []}
+    return codes == {"SCREENING_UNAVAILABLE"}
+
+
 def allowed_actions(state: AgentState) -> list[str]:
     violations = state.get("violations") or []
     actions = ["terminate"]
-    if (state.get("reroute_count") or 0) < MAX_REROUTES:
+    # trying again after an outage is not a change of plan, so it is never used up
+    if screening_outage(state) or (state.get("reroute_count") or 0) < MAX_REROUTES:
         actions.append("reroute")
     if violations and all(v["waivable"] for v in violations):
         actions.append("approve_override")
@@ -218,6 +252,12 @@ def refused(code: str, detail: str) -> dict:
     """Record why a decision was not accepted; the graph then pauses again."""
     return {"human_decision": None,
             "errors": [{"node": "human", "code": code, "detail": detail, "attempt": 1}]}
+
+
+def recorded(decision: dict) -> dict:
+    """Keep only the fields we act on, at a bounded size."""
+    return {k: str(decision[k])[:200] for k in ("action", "reviewer", "quote_hash")
+            if decision.get(k) is not None}
 
 
 def replan(state: AgentState, decision: dict) -> dict:
@@ -242,9 +282,10 @@ def replan(state: AgentState, decision: dict) -> dict:
     if set(declared) - {shipment.hazmat_un_number}:
         return refused("HAZMAT_UNRESOLVED", f"request mentions {declared}")
     return {**fresh_request(), "request_id": state.get("request_id"),
-            "human_decision": decision, "shipment": shipment.model_dump(),
+            "human_decision": recorded(decision), "shipment": shipment.model_dump(),
             "raw_request": "", "violations": [], "allowed_modes": modes,
-            "reroute_count": (state.get("reroute_count") or 0) + 1}
+            "reroute_count": (state.get("reroute_count") or 0)
+            + (0 if screening_outage(state) else 1)}
 
 
 def human_override(state: AgentState) -> dict:
@@ -265,9 +306,9 @@ def human_override(state: AgentState) -> dict:
     if action == "approve_override":
         if decision.get("quote_hash") != state.get("quote_hash"):
             return refused("STALE_APPROVAL", "approval does not match the current quote")
-        return {"human_decision": decision}
+        return {"human_decision": recorded(decision)}
     if action == "terminate":
-        return {"human_decision": decision, "status": "TERMINATED"}
+        return {"human_decision": recorded(decision), "status": "TERMINATED"}
     return replan(state, decision)
 
 
@@ -279,25 +320,34 @@ def dispatch(state: AgentState) -> dict:
                 and decision.get("quote_hash") == state.get("quote_hash"))
     if not state.get("quote_hash") or not (state.get("route") == "dispatch_approved" or approved):
         raise RuntimeError("refusing to dispatch without an approved quote")
+    dispatch_id = "DSP-" + state["quote_hash"]
+    booked = {"status": "DISPATCHED", "dispatch_id": dispatch_id,
+              "messages": say(f"Dispatched {dispatch_id}")}
+    record_path = ledger() / f"{dispatch_id}.json"
+    if record_path.exists():   # a replay: the booking already happened
+        return booked
+    screening_ref = (state.get("screening") or {}).get("ref")
     if approved:
         # the pause may have lasted days: watchlists can change in the meantime
         check = sanctions_agent(state)
         status = check["screening"]["status"]
         if status != "CLEAR":
             return {**check, "human_decision": None, "route": "interrupt_for_human_override"}
-    dispatch_id = "DSP-" + state["quote_hash"]
-    ledger = artifacts.root() / "dispatch"
-    ledger.mkdir(exist_ok=True)
+        screening_ref = check["screening"]["ref"]
+    # other orders may have used the credit since this one was quoted
+    credit = available_credit(state["shipment"].get("customer_id"))
+    if state["total_cost_usd"] > credit:
+        return {"human_decision": None, "route": "interrupt_for_human_override",
+                "violations": [violation("CREDIT_EXCEEDED", f"only ${credit:,} left")]}
     # Write fully, then publish with link(): atomic, and it never overwrites.
-    handle, temp = tempfile.mkstemp(dir=ledger, suffix=".tmp")
+    handle, temp = tempfile.mkstemp(dir=record_path.parent, suffix=".tmp")
     try:
         with os.fdopen(handle, "w") as record:
             json.dump({"shipment": state["shipment"], "total_usd": state["total_cost_usd"],
-                       "approval": decision or None}, record)
-        os.link(temp, ledger / f"{dispatch_id}.json")
+                       "approval": decision or None, "screening_ref": screening_ref}, record)
+        os.link(temp, record_path)
     except FileExistsError:
         pass   # a replay of this step
     finally:
         os.unlink(temp)
-    return {"status": "DISPATCHED", "dispatch_id": dispatch_id,
-            "messages": say(f"Dispatched {dispatch_id}")}
+    return booked

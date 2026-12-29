@@ -25,7 +25,7 @@ class Reply(BaseModel):
 
 
 class ScreenHit(Reply):
-    name: str
+    name: str = Field(max_length=200)
     verdict: Literal["CLEAR", "REVIEW", "DENIED"]
 
 
@@ -67,8 +67,11 @@ def call_tool(tool: str, args: dict, schema: type[T]) -> tuple[T, str]:
         result = asyncio.run(_call(tool, args))
     except Exception as exc:  # transport boundary: every failure becomes typed
         raise ToolFailure("MCP_TRANSPORT", repr(exc)) from exc
-    if result.is_error or result.structured_content is None:
-        raise ToolFailure("MCP_TOOL_ERROR", " ".join(getattr(c, "text", "") for c in result.content))
+    text = " ".join(getattr(c, "text", "") for c in result.content)
+    if result.is_error:   # treated as permanent: the graph does not retry it
+        raise ToolFailure("MCP_TOOL_ERROR", text)
+    if result.structured_content is None:
+        raise ToolFailure("MCP_SCHEMA_MISMATCH", f"no structured content: {text}")
     try:
         ref = artifacts.put(result.structured_content)
     except OSError as exc:

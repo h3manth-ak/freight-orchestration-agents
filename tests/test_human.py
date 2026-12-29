@@ -81,3 +81,9 @@ def test_mode_restriction_is_kept_until_lifted(monkeypatch):
 def test_unknown_modes_do_not_use_up_a_reroute(monkeypatch, modes):
     out = decide(monkeypatch, {"action": "reroute", "reviewer": "a", "allowed_modes": modes})
     assert refusal(out) == "INVALID_UPDATES"
+
+
+def test_only_bounded_decision_fields_are_stored(monkeypatch):
+    out = decide(monkeypatch, {"action": "terminate", "reviewer": "a" * 900, "junk": "x" * 900})
+    assert set(out["human_decision"]) == {"action", "reviewer"}
+    assert len(out["human_decision"]["reviewer"]) == 200
