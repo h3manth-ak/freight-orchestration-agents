@@ -11,7 +11,8 @@ from freight.parser import openai_extractor
 REPLY = dict(customer_id="ACME", shipper="Northwind", consignee="Rhine", other_parties=[],
              origin="US", destination="DE", cargo="batteries", weight_kg=12000,
              cargo_value_usd=100000, budget_usd=45000, deadline_days=30,
-             hazmat_un_number="UN3480", dangerous_goods=True)
+             hazmat_un_number="UN3480", dangerous_goods=True,
+             unidentified_hazard=False)
 
 
 def extractor(reply=REPLY, status="completed", content=None, seen=None):
@@ -61,3 +62,8 @@ def test_un_spacing_and_repeated_parties_are_normalised():
     fields = extractor(reply={**REPLY, "hazmat_un_number": "un 3480",
                               "other_parties": ["northwind", "Harbor Gate"]})("x")
     assert fields["hazmat_un_number"] == "UN3480" and fields["other_parties"] == ["Harbor Gate"]
+
+
+def test_one_numbered_hazard_does_not_cover_an_unnumbered_one():
+    out = route("batteries UN3480 and solvent", reply={**REPLY, "unidentified_hazard": True})
+    assert out["shipment"] is None and out["hazmat_required"]

@@ -27,7 +27,9 @@ so an empty field is safe and a guessed one is not.
 - deadline_days: only if stated as a duration. Null for a calendar date.
 - hazmat_un_number: as UN followed by four digits, only if the number is written.
 - dangerous_goods: true if the request describes anything hazardous, with or without
-  a UN number."""
+  a UN number.
+- unidentified_hazard: true if any hazardous item lacks its own written UN number, even
+  when another item in the same request has one."""
 
 
 class UnidentifiedHazard(ValueError):
@@ -50,6 +52,7 @@ class Draft(BaseModel):
     deadline_days: int | None
     hazmat_un_number: str | None
     dangerous_goods: bool
+    unidentified_hazard: bool
 
 
 def wrap_request(text: str) -> str:
@@ -58,9 +61,9 @@ def wrap_request(text: str) -> str:
 
 def draft_fields(draft: Draft) -> dict:
     """Rules applied to any model's reply before `Shipment` sees it."""
-    if draft.dangerous_goods and not draft.hazmat_un_number:
+    if draft.unidentified_hazard or (draft.dangerous_goods and not draft.hazmat_un_number):
         raise UnidentifiedHazard("dangerous goods described without a UN number")
-    fields = draft.model_dump(exclude={"dangerous_goods"})
+    fields = draft.model_dump(exclude={"dangerous_goods", "unidentified_hazard"})
     if fields["hazmat_un_number"]:   # "UN 3480" and "un-3480" mean UN3480
         fields["hazmat_un_number"] = re.sub(r"[\s.-]", "", fields["hazmat_un_number"]).upper()
     named = {str(fields[k]).casefold() for k in ("shipper", "consignee")}
