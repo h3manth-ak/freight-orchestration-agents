@@ -117,7 +117,7 @@ no credit. The mock covers AE, CN, DE, FR, GB, IN, JP, NL, SG and US.
 ## Limitations
 
 This is a case study, not a production system. Customers and reviewers are not
-authenticated, sanctions matching is exact, quotes do not expire and dangerous-goods rules
+authenticated, sanctions matching is not fuzzy, quotes do not expire and dangerous-goods rules
 are minimal. The [full list](docs/design.md#10-known-limitations) is in the design.
 
 ## Documents

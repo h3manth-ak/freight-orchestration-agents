@@ -31,7 +31,7 @@ EFFECTS = {
 }
 FIELDS = {
     "customer_id": "account name", "shipper": "shipper", "consignee": "consignee",
-    "origin": "origin country", "destination": "destination country", "cargo": "cargo",
+    "origin": "origin country", "destination": "destination country (different from the origin)", "cargo": "cargo",
     "weight_kg": "weight", "cargo_value_usd": "cargo value (USD)",
     "budget_usd": "budget (USD)", "deadline_days": "deadline (days)",
     "hazmat_un_number": "UN number",
