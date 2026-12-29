@@ -1,7 +1,9 @@
 """Graph nodes. Money and compliance decisions are plain code, never LLM output."""
 import hashlib
 import json
+import os
 import re
+import tempfile
 import uuid
 
 from langchain_core.messages import AIMessage
@@ -280,11 +282,16 @@ def dispatch(state: AgentState) -> dict:
     dispatch_id = "DSP-" + state["quote_hash"]
     ledger = artifacts.root() / "dispatch"
     ledger.mkdir(exist_ok=True)
+    # Write fully, then publish with link(): atomic, and it never overwrites.
+    handle, temp = tempfile.mkstemp(dir=ledger, suffix=".tmp")
     try:
-        with open(ledger / f"{dispatch_id}.json", "x") as record:   # x: never overwrite
+        with os.fdopen(handle, "w") as record:
             json.dump({"shipment": state["shipment"], "total_usd": state["total_cost_usd"],
                        "approval": decision or None}, record)
+        os.link(temp, ledger / f"{dispatch_id}.json")
     except FileExistsError:
         pass   # a replay of this step
+    finally:
+        os.unlink(temp)
     return {"status": "DISPATCHED", "dispatch_id": dispatch_id,
             "messages": say(f"Dispatched {dispatch_id}")}

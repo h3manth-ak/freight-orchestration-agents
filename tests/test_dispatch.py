@@ -1,6 +1,6 @@
 import pytest
 
-from freight import artifacts
+from freight import artifacts, nodes
 from freight.nodes import dispatch
 
 STATE = {"quote_hash": "q1", "route": "dispatch_approved", "shipment": {}, "total_cost_usd": 5}
@@ -27,3 +27,14 @@ def test_replay_books_once():
 def test_unapproved_quotes_are_never_booked(state):
     with pytest.raises(RuntimeError):
         dispatch(state)
+
+
+def test_an_interrupted_write_is_not_a_booking(monkeypatch):
+    def fail(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(nodes.json, "dump", fail)
+    with pytest.raises(OSError):
+        dispatch(STATE)
+    assert not list((artifacts.root() / "dispatch").iterdir())
+    monkeypatch.undo()
