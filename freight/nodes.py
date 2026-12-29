@@ -1,15 +1,19 @@
 """Graph nodes. Money and compliance decisions are plain code, never LLM output."""
 import hashlib
 import json
+import os
 import re
+import tempfile
 import uuid
 
 from langchain_core.messages import AIMessage
+from langgraph.types import interrupt
 from pydantic import ValidationError
 
+from . import artifacts
 from .mcp_client import Customs, Routes, ToolFailure, call_tool, screen_parties
 from .parser import Extractor
-from .state import MAX_RETRIES, RESET, AgentState, Shipment
+from .state import MAX_REROUTES, MAX_RETRIES, RESET, AgentState, Shipment
 
 MAX_REQUEST = 4000   # characters; longer input is refused before any model sees it
 UN_NUMBER = re.compile(r"\bUN[\s-]?([0-9]{4})\b", re.IGNORECASE)
@@ -19,12 +23,21 @@ UN_NUMBER = re.compile(r"\bUN[\s-]?([0-9]{4})\b", re.IGNORECASE)
 CREDIT = {"ACME": 100_000, "SMALLCO": 20_000}
 
 
+# What a reviewer may change on a shipment that has already been parsed.
+REVISABLE = {"budget_usd", "deadline_days"}
+MODES = ("air", "sea", "rail")
+
+
 def fresh_request() -> dict:
     """Nothing derived from an earlier request on this thread may carry over."""
     return {"request_id": uuid.uuid4().hex, "screening": None, "logistics": None, "compliance": None, "status": None,
             "dispatch_id": None, "total_cost_usd": None, "quote_hash": None,
             "human_decision": None, "reroute_count": 0, "allowed_modes": [],
             "route": None, "retry_counts": {RESET: 1}}
+
+
+def un_numbers(text: str) -> list[str]:
+    return sorted({"UN" + digits for digits in UN_NUMBER.findall(text)})
 
 
 def say(text: str) -> list:
@@ -46,6 +59,7 @@ def make_router(extract: Extractor):
     def reject(code: str, detail: str, text: str) -> dict:
         # nothing was parsed, so keep the (capped) text for the human reviewer
         return {**fresh_request(), "shipment": None, "raw_request": text[:MAX_REQUEST],
+                "declared_un": un_numbers(text),   # from the full text, not the kept part
                 "violations": [violation(code, detail)],
                 "messages": say(f"Cannot parse request: {detail[:200]}")}
 
@@ -63,11 +77,11 @@ def make_router(extract: Extractor):
         except Exception as exc:   # model or parser boundary: fail to a human
             return reject("EXTRACTION_FAILED", f"{type(exc).__name__}: {exc}", text)
         # whoever extracted it, every UN number in the text must be accounted for
-        declared = {"UN" + digits for digits in UN_NUMBER.findall(text)}
-        if declared - {shipment.hazmat_un_number}:
-            return reject("HAZMAT_UNRESOLVED", f"UN numbers not captured: {sorted(declared)}",
+        declared = un_numbers(text)
+        if set(declared) - {shipment.hazmat_un_number}:
+            return reject("HAZMAT_UNRESOLVED", f"UN numbers not captured: {declared}",
                           text)
-        return {**fresh_request(), "shipment": shipment.model_dump(), "raw_request": "", "violations": [],
+        return {**fresh_request(), "declared_un": declared, "shipment": shipment.model_dump(), "raw_request": "", "violations": [],
                 "messages": say(f"Parsed {shipment.origin}->{shipment.destination}")}
 
     return input_router
@@ -187,3 +201,103 @@ def financial_auditor(state: AgentState) -> dict:
             "quote_hash": hashlib.sha256(quote.encode()).hexdigest()[:16],
             "route": "interrupt_for_human_override" if violations else "dispatch_approved",
             "messages": say(f"Audit: total={total} violations={len(violations)}")}
+
+
+# ---- Node 5 ----------------------------------------------------------------
+def allowed_actions(state: AgentState) -> list[str]:
+    violations = state.get("violations") or []
+    actions = ["terminate"]
+    if (state.get("reroute_count") or 0) < MAX_REROUTES:
+        actions.append("reroute")
+    if violations and all(v["waivable"] for v in violations):
+        actions.append("approve_override")
+    return actions
+
+
+def refused(code: str, detail: str) -> dict:
+    """Record why a decision was not accepted; the graph then pauses again."""
+    return {"human_decision": None,
+            "errors": [{"node": "human", "code": code, "detail": detail, "attempt": 1}]}
+
+
+def replan(state: AgentState, decision: dict) -> dict:
+    """Apply a reviewer's changes and discard everything derived from the old plan."""
+    updates = decision.get("updates") or {}
+    # omitted keeps the earlier restriction; [] lifts it
+    modes = decision.get("allowed_modes", state.get("allowed_modes") or [])
+    if not isinstance(updates, dict) or not (
+            isinstance(modes, list) and all(m in MODES for m in modes)):
+        return refused("INVALID_UPDATES", f"updates must be a mapping, modes from {MODES}")
+    current = state.get("shipment")
+    # On a parsed shipment only commercial terms may change. Parties and cargo
+    # (including hazmat) need a new request.
+    locked = sorted(map(str, updates.keys() - REVISABLE)) if current else []
+    if locked:
+        return refused("PROTECTED_FIELD", f"cannot change {locked}")
+    try:
+        shipment = Shipment.model_validate({**(current or {}), **updates})
+    except ValidationError as exc:
+        return refused("INVALID_UPDATES", str(exc))
+    declared = state.get("declared_un") or []
+    if set(declared) - {shipment.hazmat_un_number}:
+        return refused("HAZMAT_UNRESOLVED", f"request mentions {declared}")
+    return {**fresh_request(), "request_id": state.get("request_id"),
+            "human_decision": decision, "shipment": shipment.model_dump(),
+            "raw_request": "", "violations": [], "allowed_modes": modes,
+            "reroute_count": (state.get("reroute_count") or 0) + 1}
+
+
+def human_override(state: AgentState) -> dict:
+    # This node re-runs from the top on resume: no side effects before interrupt().
+    actions = allowed_actions(state)
+    decision = interrupt({
+        "violations": state.get("violations") or [], "allowed_actions": actions,
+        "shipment": state.get("shipment"), "raw_request": state.get("raw_request"),
+        "projected_usd": state.get("total_cost_usd"), "quote_hash": state.get("quote_hash"),
+        "provenance": {k: (state.get(k) or {}).get("ref")
+                       for k in ("screening", "logistics", "compliance")}})
+
+    if not isinstance(decision, dict):
+        return refused("INVALID_DECISION", "decision must be a mapping")
+    action, reviewer = decision.get("action"), decision.get("reviewer")
+    if action not in actions or not isinstance(reviewer, str) or not reviewer.strip():
+        return refused("INVALID_DECISION", f"action {action!r} not permitted or no reviewer")
+    if action == "approve_override":
+        if decision.get("quote_hash") != state.get("quote_hash"):
+            return refused("STALE_APPROVAL", "approval does not match the current quote")
+        return {"human_decision": decision}
+    if action == "terminate":
+        return {"human_decision": decision, "status": "TERMINATED"}
+    return replan(state, decision)
+
+
+# ---- terminal --------------------------------------------------------------
+def dispatch(state: AgentState) -> dict:
+    """Mock booking. Idempotent: one request and quote make at most one record."""
+    decision = state.get("human_decision") or {}
+    approved = (decision.get("action") == "approve_override"
+                and decision.get("quote_hash") == state.get("quote_hash"))
+    if not state.get("quote_hash") or not (state.get("route") == "dispatch_approved" or approved):
+        raise RuntimeError("refusing to dispatch without an approved quote")
+    if approved:
+        # the pause may have lasted days: watchlists can change in the meantime
+        check = sanctions_agent(state)
+        status = check["screening"]["status"]
+        if status != "CLEAR":
+            return {**check, "human_decision": None, "route": "interrupt_for_human_override"}
+    dispatch_id = "DSP-" + state["quote_hash"]
+    ledger = artifacts.root() / "dispatch"
+    ledger.mkdir(exist_ok=True)
+    # Write fully, then publish with link(): atomic, and it never overwrites.
+    handle, temp = tempfile.mkstemp(dir=ledger, suffix=".tmp")
+    try:
+        with os.fdopen(handle, "w") as record:
+            json.dump({"shipment": state["shipment"], "total_usd": state["total_cost_usd"],
+                       "approval": decision or None}, record)
+        os.link(temp, ledger / f"{dispatch_id}.json")
+    except FileExistsError:
+        pass   # a replay of this step
+    finally:
+        os.unlink(temp)
+    return {"status": "DISPATCHED", "dispatch_id": dispatch_id,
+            "messages": say(f"Dispatched {dispatch_id}")}

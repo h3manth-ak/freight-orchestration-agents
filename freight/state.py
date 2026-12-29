@@ -10,7 +10,7 @@ MAX_MESSAGES = 12   # rolling window of conversational context
 MAX_ERRORS = 10     # rolling window of error history
 MAX_DETAIL = 200    # characters kept per error
 MAX_RETRIES = 3     # per MCP-backed node
-MAX_REROUTES = 2    # human-initiated replans per thread
+MAX_REROUTES = 2    # human-initiated replans per request
 RESET = "__reset__"
 
 
@@ -100,6 +100,7 @@ class AgentState(TypedDict, total=False):
     messages: Annotated[list[AnyMessage], bounded_messages]
     raw_request: str                  # cleared by Node 1 once parsed
     # Node 1
+    declared_un: list[str]            # every UN number in the full request text
     request_id: str                   # tells a repeat order from a replay
     shipment: dict | None             # Shipment.model_dump()
     # Node 2
@@ -118,6 +119,6 @@ class AgentState(TypedDict, total=False):
     reroute_count: int
     allowed_modes: list[str]
     # Node 5 / terminal
-    human_decision: dict | None
+    human_decision: dict | None       # last accepted decision
     status: str                       # DISPATCHED | TERMINATED | BLOCKED_SANCTIONS
     dispatch_id: str | None

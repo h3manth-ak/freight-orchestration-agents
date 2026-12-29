@@ -6,6 +6,7 @@ from .state import AgentState
 
 
 def build_graph(checkpointer=None, extract: Extractor = rule_extractor):
+    """A checkpointer is required for any run that may pause for a human."""
     g = StateGraph(AgentState)
     g.add_node("router", nodes.make_router(extract))     # Node 1
     g.add_node("sanctions", nodes.sanctions_agent)       # Node 2
@@ -13,20 +14,25 @@ def build_graph(checkpointer=None, extract: Extractor = rule_extractor):
     g.add_node("logistics_3a", nodes.logistics_agent)    # Node 3A
     g.add_node("compliance_3b", nodes.compliance_agent)  # Node 3B
     g.add_node("auditor", nodes.financial_auditor)       # Node 4
+    g.add_node("human", nodes.human_override)            # Node 5
+    g.add_node("dispatch", nodes.dispatch)
 
-    # "human" and "dispatch" paths end the run until Node 5 exists.
     g.add_edge(START, "router")
-    g.add_conditional_edges("router", routing.after_router,
-                            {"sanctions": "sanctions", "human": END})
+    g.add_conditional_edges("router", routing.after_router, ["sanctions", "human"])
     g.add_conditional_edges("sanctions", routing.after_sanctions,
-                            {"fanout": "fanout", "human": END, "blocked": END})
+                            {"fanout": "fanout", "human": "human", "blocked": END})
     g.add_edge("fanout", "logistics_3a")
     g.add_edge("fanout", "compliance_3b")
     g.add_edge(["logistics_3a", "compliance_3b"], "auditor")   # barrier: waits for both
     # A retry re-enters at fanout: the barrier needs both parents to run again,
     # and the branch that already succeeded returns without calling its tool.
     g.add_conditional_edges("auditor", routing.after_auditor, {
-        "dispatch_approved": END,
+        "dispatch_approved": "dispatch",
         "trigger_mcp_schema_retry": "fanout",
-        "interrupt_for_human_override": END})
+        "interrupt_for_human_override": "human"})
+    g.add_conditional_edges("human", routing.after_human,
+                            {"human": "human", "sanctions": "sanctions",
+                             "dispatch": "dispatch", "end": END})
+    g.add_conditional_edges("dispatch", routing.after_dispatch,
+                            {"human": "human", "end": END})
     return g.compile(checkpointer=checkpointer)

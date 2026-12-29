@@ -15,3 +15,16 @@ def after_sanctions(state: AgentState) -> str:
 
 def after_auditor(state: AgentState) -> Route:
     return state["route"]
+
+
+def after_dispatch(state: AgentState) -> str:
+    # no status means the final screening held the booking
+    return "end" if state.get("status") else "human"
+
+
+def after_human(state: AgentState) -> str:
+    decision = state.get("human_decision")
+    if not decision:
+        return "human"                   # refused input: ask again
+    return {"terminate": "end", "approve_override": "dispatch",
+            "reroute": "sanctions"}[decision["action"]]
