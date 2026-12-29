@@ -143,3 +143,6 @@ def rule_extractor(text: str) -> dict:
     if "other_parties" in fields:
         fields["other_parties"] = [n for n in fields["other_parties"].split(",") if n.strip()]
     return fields
+
+
+rule_extractor.deterministic = True   # the same text always gives the same result

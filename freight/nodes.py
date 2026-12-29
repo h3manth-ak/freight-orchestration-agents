@@ -130,7 +130,10 @@ def make_router(extract: Extractor):
         except UnidentifiedHazard as exc:
             return {**reject("HAZMAT_UNRESOLVED", str(exc), text), "hazmat_required": True}
         except Exception as exc:   # model or parser boundary: fail to a human
-            return reject("EXTRACTION_FAILED", f"{type(exc).__name__}: {exc}", text)
+            # only a model can succeed on a second try
+            code = ("INVALID_REQUEST" if getattr(extract, "deterministic", False)
+                    else "EXTRACTION_FAILED")
+            return reject(code, f"{type(exc).__name__}: {exc}", text)
         # whoever extracted it, every UN number in the text must be accounted for
         declared = un_numbers(text)
         if set(declared) - {shipment.hazmat_un_number}:

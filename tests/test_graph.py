@@ -291,3 +291,8 @@ def test_extraction_can_be_retried_after_an_outage():
     out = graph.invoke(Command(resume={"action": "retry_extraction", "reviewer": "b"}), config)
     assert calls == [REQUEST] * 3 and out["shipment"]["budget_usd"] == 45000
     assert [d["reviewer"] for d in out["decisions"]] == ["a", "b"]
+
+
+def test_the_offline_parser_does_not_offer_a_retry():
+    _, _, out = start("free text it cannot read")
+    assert "retry_extraction" not in out["__interrupt__"][0].value["allowed_actions"]
