@@ -1,0 +1,56 @@
+from freight.nodes import MAX_REQUEST, make_router
+from freight.parser import rule_extractor
+
+REQUEST = ("customer_id: ACME; shipper: Northwind; consignee: Rhine; origin: US; "
+           "destination: DE; cargo: batteries; weight_kg: 12000; cargo_value_usd: 100000; "
+           "budget_usd: 45000; deadline_days: 30; hazmat_un_number: UN3480")
+router = make_router(rule_extractor)
+
+
+def code(update):
+    return update["violations"][0]["code"]
+
+
+def test_valid_request_is_structured_and_raw_text_cleared():
+    out = router({"raw_request": REQUEST})
+    assert out["shipment"]["budget_usd"] == 45000 and out["raw_request"] == ""
+    assert out["violations"] == []
+
+
+def test_missing_fields_are_named():
+    out = router({"raw_request": "origin: US"})
+    assert out["shipment"] is None and code(out) == "INCOMPLETE_REQUEST"
+    assert "consignee" in out["violations"][0]["detail"]
+
+
+def test_mistyped_hazmat_key_is_rejected():
+    out = router({"raw_request": REQUEST.replace("hazmat_un_number", "hazmat_un")})
+    assert out["shipment"] is None and "hazmat_un" in out["violations"][0]["detail"]
+
+
+def test_oversized_and_empty_requests_never_reach_the_extractor():
+    def explode(text):
+        raise AssertionError("extractor called")
+
+    for text in ("x" * (MAX_REQUEST + 1), "  "):
+        assert code(make_router(explode)({"raw_request": text})) == "INVALID_REQUEST"
+
+
+def test_extractor_crash_goes_to_a_human():
+    def crash(text):
+        raise TimeoutError("model timed out")
+
+    assert code(make_router(crash)({"raw_request": "x: y"})) == "EXTRACTION_FAILED"
+
+
+def test_un_number_outside_the_hazmat_field_is_not_lost():
+    text = REQUEST.replace("hazmat_un_number: UN3480", "").replace(
+        "cargo: batteries", "cargo: batteries UN 3480")
+    out = router({"raw_request": text})
+    assert out["shipment"] is None and code(out) == "HAZMAT_UNRESOLVED"
+
+
+def test_rejected_text_is_kept_for_the_reviewer():
+    assert router({"raw_request": "origin: US"})["raw_request"] == "origin: US"
+    assert len(router({"raw_request": "x" * 9000})["raw_request"]) == MAX_REQUEST
+    assert code(router({"raw_request": ["not", "text"]})) == "INVALID_REQUEST"

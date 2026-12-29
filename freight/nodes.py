@@ -1,0 +1,82 @@
+"""Graph nodes. Money and compliance decisions are plain code, never LLM output."""
+import re
+
+from langchain_core.messages import AIMessage
+from pydantic import ValidationError
+
+from .mcp_client import ToolFailure, screen_parties
+from .parser import Extractor
+from .state import MAX_RETRIES, AgentState, Shipment
+
+MAX_REQUEST = 4000   # characters; longer input is refused before any model sees it
+UN_NUMBER = re.compile(r"\bUN[\s-]?([0-9]{4})\b", re.IGNORECASE)
+
+
+def say(text: str) -> list:
+    return [AIMessage(content=text)]
+
+
+def violation(code: str, detail: str, waivable: bool = False) -> dict:
+    return {"code": code, "detail": detail[:200], "waivable": waivable}
+
+
+# ---- Node 1 ----------------------------------------------------------------
+def make_router(extract: Extractor):
+    def reject(code: str, detail: str, text: str) -> dict:
+        # nothing was parsed, so keep the (capped) text for the human reviewer
+        return {"shipment": None, "raw_request": text[:MAX_REQUEST],
+                "violations": [violation(code, detail)],
+                "messages": say(f"Cannot parse request: {detail[:200]}")}
+
+    def input_router(state: AgentState) -> dict:
+        text = state.get("raw_request") or ""
+        if not isinstance(text, str):
+            return reject("INVALID_REQUEST", "request is not text", "")
+        if not text.strip() or len(text) > MAX_REQUEST:
+            return reject("INVALID_REQUEST", f"empty or over {MAX_REQUEST} characters", text)
+        try:
+            shipment = Shipment.model_validate(extract(text))
+        except ValidationError as exc:
+            fields = ", ".join(".".join(map(str, e["loc"])) or "request" for e in exc.errors())
+            return reject("INCOMPLETE_REQUEST", f"missing/invalid: {fields}", text)
+        except Exception as exc:   # model or parser boundary: fail to a human
+            return reject("EXTRACTION_FAILED", f"{type(exc).__name__}: {exc}", text)
+        # whoever extracted it, every UN number in the text must be accounted for
+        declared = {"UN" + digits for digits in UN_NUMBER.findall(text)}
+        if declared - {shipment.hazmat_un_number}:
+            return reject("HAZMAT_UNRESOLVED", f"UN numbers not captured: {sorted(declared)}",
+                          text)
+        return {"shipment": shipment.model_dump(), "raw_request": "", "violations": [],
+                "messages": say(f"Parsed {shipment.origin}->{shipment.destination}")}
+
+    return input_router
+
+
+# ---- Node 2 ----------------------------------------------------------------
+def sanctions_agent(state: AgentState) -> dict:
+    """Fails closed: no verdict means no logistics computing."""
+    s = state["shipment"]
+    errors: list = []
+    names = [s["customer_id"], s["shipper"], s["consignee"], *s.get("other_parties", [])]
+    for attempt in range(1, MAX_RETRIES + 1):
+        try:
+            result, ref = screen_parties(names)
+            break
+        except ToolFailure as exc:
+            errors.append({"node": "sanctions", "code": exc.code,
+                           "detail": exc.detail, "attempt": attempt})
+    else:
+        return {"errors": errors, "screening": {"status": "UNKNOWN"},
+                "violations": [violation("SCREENING_UNAVAILABLE", "sanctions tool failed")]}
+
+    verdicts = {h.verdict for h in result.results}
+    status = "DENIED" if "DENIED" in verdicts else "REVIEW" if "REVIEW" in verdicts else "CLEAR"
+    hits = [h.name for h in result.results if h.verdict != "CLEAR"]
+    update: dict = {"errors": errors, "violations": [],   # replaces any earlier finding
+                    "screening": {"status": status, "hits": hits, "ref": ref},
+                    "messages": say(f"Sanctions screening: {status}")}
+    if status == "REVIEW":
+        update["violations"] = [violation("SANCTIONS_REVIEW", f"possible match: {hits}")]
+    if status == "DENIED":
+        update["status"] = "BLOCKED_SANCTIONS"
+    return update

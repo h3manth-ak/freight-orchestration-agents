@@ -1,4 +1,5 @@
 """AgentState: the only data that is checkpointed between nodes."""
+import unicodedata
 from typing import Annotated, Literal, TypedDict
 
 from langchain_core.messages import AnyMessage
@@ -44,6 +45,9 @@ class Shipment(BaseModel):
     customer_id: str = Field(min_length=1, max_length=200)
     shipper: str = Field(min_length=1, max_length=200)
     consignee: str = Field(min_length=1, max_length=200)
+    # notify parties, agents, "care of": everyone named must be screened
+    other_parties: list[Annotated[str, Field(min_length=1, max_length=200)]] = Field(
+        default_factory=list, max_length=10)
     origin: str = Field(pattern=r"^[A-Z]{2}$")
     destination: str = Field(pattern=r"^[A-Z]{2}$")
     cargo: str = Field(min_length=1, max_length=200)
@@ -52,6 +56,19 @@ class Shipment(BaseModel):
     budget_usd: int = Field(gt=0, le=10_000_000_000)
     deadline_days: int = Field(gt=0, le=3650)
     hazmat_un_number: str | None = Field(default=None, pattern=r"^UN[0-9]{4}$")
+
+    @field_validator("customer_id", "shipper", "consignee", "other_parties", mode="before")
+    @classmethod
+    def normalise_names(cls, value):
+        """Stops doubled spaces or look-alike characters dodging a watchlist."""
+        def clean(name):
+            if not isinstance(name, str):
+                return name
+            visible = "".join(c for c in unicodedata.normalize("NFKC", name)
+                              if unicodedata.category(c) != "Cf")   # zero-width etc.
+            return " ".join(visible.split())
+
+        return [clean(v) for v in value] if isinstance(value, list) else clean(value)
 
     @field_validator("weight_kg", "cargo_value_usd", "budget_usd", "deadline_days",
                      mode="before")

@@ -72,3 +72,9 @@ def test_parallel_nodes_merge_shared_keys_in_a_compiled_graph():
     out = g.compile().invoke({})
     assert out["retry_counts"] == {"a": 1, "b": 1}
     assert len(out["errors"]) == 2 and len(out["messages"]) == 2
+
+
+def test_party_names_are_normalised():
+    s = Shipment(**{**GOOD, "consignee": "Volkov  Arms\u200b Trading",
+                    "other_parties": [" Orion\u00a0Global "]})
+    assert s.consignee == "Volkov Arms Trading" and s.other_parties == ["Orion Global"]
