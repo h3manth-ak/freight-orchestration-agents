@@ -4,7 +4,7 @@ import re
 from typing import Callable
 
 import anthropic
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 Extractor = Callable[[str], dict]
 
@@ -55,17 +55,21 @@ def claude_extractor(client: anthropic.Anthropic | None = None) -> Extractor:
     client = client or anthropic.Anthropic(timeout=60.0)
 
     def extract(text: str) -> dict:
-        response = client.beta.messages.parse(
-            model=os.environ.get("FREIGHT_MODEL", MODEL),
-            max_tokens=16000,
-            output_config={"effort": "medium"},
-            output_format=Draft,
-            # if the model declines, let the API retry on a fallback model
-            betas=["server-side-fallback-2026-07-01"],
-            fallbacks="default",
-            system=PROMPT,
-            messages=[{"role": "user", "content": f"<request>\n{text}\n</request>"}],
-        )
+        try:
+            response = client.beta.messages.parse(
+                model=os.environ.get("FREIGHT_MODEL", MODEL),
+                max_tokens=16000,
+                output_config={"effort": "medium"},
+                output_format=Draft,
+                # if the model declines, let the API retry on a fallback model
+                betas=["server-side-fallback-2026-07-01"],
+                fallbacks="default",
+                system=PROMPT,
+                messages=[{"role": "user", "content": f"<request>\n{text}\n</request>"}],
+            )
+        except ValidationError as exc:
+            # parse() validates before we can see stop_reason: cut off or refused text
+            raise RuntimeError("no usable reply: cut off or not in the schema") from exc
         draft = response.parsed_output
         if response.stop_reason != "end_turn" or draft is None:
             raise RuntimeError(f"no usable reply: {response.stop_reason}")

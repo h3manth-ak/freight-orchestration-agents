@@ -14,13 +14,13 @@ REPLY = dict(customer_id="ACME", shipper="Northwind", consignee="Rhine", other_p
              hazmat_un_number="UN3480", dangerous_goods=True)
 
 
-def extractor(reply=REPLY, stop_reason="end_turn", seen=None):
+def extractor(reply=REPLY, stop_reason="end_turn", seen=None, body=None):
     def handler(request):
         if seen is not None:
             seen.update(body=json.loads(request.content), headers=request.headers)
         return httpx2.Response(200, json={
             "id": "msg_1", "type": "message", "role": "assistant", "model": "claude-opus-5-6",
-            "content": [{"type": "text", "text": json.dumps(reply)}],
+            "content": [{"type": "text", "text": body or json.dumps(reply)}],
             "stop_reason": stop_reason, "stop_sequence": None,
             "usage": {"input_tokens": 1, "output_tokens": 1}})
 
@@ -74,3 +74,9 @@ def test_model_dropping_a_written_un_number_is_caught():
 def test_unfinished_replies_go_to_a_human(stop_reason):
     out = route(stop_reason=stop_reason)
     assert out["violations"][0]["code"] == "EXTRACTION_FAILED" and out["shipment"] is None
+
+
+@pytest.mark.parametrize("body", ['{"customer_id": "AC', "I can't help with that."])
+def test_cut_off_or_prose_replies_are_extraction_failures(body):
+    out = route(body=body, stop_reason="max_tokens")
+    assert out["violations"][0]["code"] == "EXTRACTION_FAILED"
