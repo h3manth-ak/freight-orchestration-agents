@@ -4,7 +4,7 @@ A multi-agent system for cross-border freight orchestration, built with LangGrap
 the Model Context Protocol (MCP).
 
 **Status:** the pipeline runs end to end against mock tools and data. The default parser reads
-`key: value;` requests offline; OpenAI or Claude can read free-form text.
+`key: value;` requests offline. **Natural-language requests need `--openai` or `--claude`.**
 
 ## Run it
 
@@ -15,6 +15,8 @@ pip install -r requirements.txt
 pytest -q
 python demo.py start                      # over-budget hazmat shipment, pauses
 python demo.py resume approve_override <quote_hash>   # new process, resumes from SQLite
+# or, after another `start`, replan with a higher budget:
+python demo.py resume reroute budget_usd=50000
 ```
 
 ### Free-form requests with a model
