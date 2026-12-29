@@ -2,6 +2,7 @@ import threading
 
 import pytest
 from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.types import Command
 
 from freight import mcp_server, nodes
 from freight.graph import build_graph
@@ -20,8 +21,22 @@ def isolate(tmp_path, monkeypatch):
     mcp_server.FAULTS.clear()
 
 
+def start(request=REQUEST):
+    graph = build_graph(InMemorySaver())
+    config = {"configurable": {"thread_id": "t"}}
+    return graph, config, graph.invoke({"raw_request": request}, config)
+
+
 def run(request=REQUEST):
-    return build_graph().invoke({"raw_request": request})
+    return start(request)[2]
+
+
+def paused(out):
+    return out["__interrupt__"][0].value
+
+
+def resume(graph, config, **decision):
+    return graph.invoke(Command(resume={"reviewer": "ops", **decision}), config)
 
 
 def test_both_branches_contribute():
@@ -103,3 +118,54 @@ def test_a_new_request_on_the_same_thread_starts_clean(second):
 
 def test_a_repeat_order_gets_its_own_quote():
     assert run()["quote_hash"] != run()["quote_hash"]
+
+
+def test_within_budget_dispatches():
+    assert run(WITHIN_BUDGET)["status"] == "DISPATCHED"
+
+
+def test_override_resumes_and_dispatches():
+    graph, config, out = start()
+    info = paused(out)
+    assert info["projected_usd"] == 47200 and "approve_override" in info["allowed_actions"]
+    out = resume(graph, config, action="approve_override", quote_hash=info["quote_hash"])
+    assert out["status"] == "DISPATCHED"
+
+
+def test_refused_decision_pauses_again():
+    graph, config, _ = start()
+    out = resume(graph, config, action="approve_override", quote_hash="old")
+    assert paused(out) and not out.get("status")
+
+
+def test_terminate_ends_without_booking():
+    graph, config, _ = start()
+    out = resume(graph, config, action="terminate")
+    assert out["status"] == "TERMINATED" and not out.get("dispatch_id")
+
+
+def test_reroute_rescreens_and_requotes():
+    graph, config, _ = start()
+    out = resume(graph, config, action="reroute", updates={"budget_usd": 50000})
+    assert out["status"] == "DISPATCHED" and out["reroute_count"] == 1
+    assert sum("screening" in m.content for m in out["messages"]) == 2
+
+
+def test_reroute_recovers_from_exhausted_retries():
+    mcp_server.FAULTS["find_routes"] = 3
+    graph, config, out = start(WITHIN_BUDGET)
+    assert paused(out)["violations"][0]["code"] == "MCP_RETRIES_EXHAUSTED"
+    assert resume(graph, config, action="reroute")["status"] == "DISPATCHED"
+
+
+def test_incomplete_request_can_be_completed_by_a_human():
+    graph, config, out = start(WITHIN_BUDGET.replace("consignee: Rhine; ", ""))
+    assert paused(out)["raw_request"]
+    fields = dict(part.split(": ") for part in WITHIN_BUDGET.split("; "))
+    assert resume(graph, config, action="reroute", updates=fields)["status"] == "DISPATCHED"
+
+
+def test_possible_sanctions_match_cannot_be_approved():
+    graph, config, out = start(WITHIN_BUDGET.replace("Rhine", "Orion Global Holdings"))
+    out = resume(graph, config, action="approve_override", quote_hash=None)
+    assert paused(out) and not out.get("logistics")
