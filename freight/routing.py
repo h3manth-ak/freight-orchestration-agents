@@ -1,5 +1,5 @@
 """Conditional edges. Pure functions of state, so they can be unit tested."""
-from .state import AgentState
+from .state import AgentState, Route
 
 
 def after_router(state: AgentState) -> str:
@@ -11,3 +11,7 @@ def after_sanctions(state: AgentState) -> str:
     if status == "DENIED":
         return "blocked"                 # terminal: no human can override
     return "fanout" if status == "CLEAR" else "human"
+
+
+def after_auditor(state: AgentState) -> Route:
+    return state["route"]
