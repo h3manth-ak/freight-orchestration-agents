@@ -33,12 +33,19 @@ so an empty field is safe and a guessed one is not.
 - hazmat_un_number: as UN followed by four digits, only if the number is written.
 - dangerous_goods: true if the request describes anything hazardous, with or without
   a UN number.
+- multiple_shipments: true if the request asks for more than one separate shipment, such
+  as goods going to different places or consignees, or on separate dates. Several items
+  travelling together, or several legs of one journey, are one shipment.
 - unidentified_hazard: true if any hazardous item lacks its own written UN number, even
   when another item in the same request has one."""
 
 
 class UnidentifiedHazard(ValueError):
     """The request describes dangerous goods but gives no UN number."""
+
+
+class MultipleShipments(ValueError):
+    """One request is one booking; choosing which shipment to keep is not ours to do."""
 
 
 class NotARequest(Exception):
@@ -67,6 +74,7 @@ class Draft(BaseModel):
     hazmat_un_number: str | None
     dangerous_goods: bool
     unidentified_hazard: bool
+    multiple_shipments: bool
 
 
 def wrap_request(text: str) -> str:
@@ -81,12 +89,16 @@ def draft_fields(draft: Draft) -> dict:
     # shipment details outrank the label: a real request must not be waved away
     details = ("shipper", "consignee", "origin", "destination", "cargo", "weight_kg",
                "cargo_value_usd", "budget_usd", "deadline_days", "hazmat_un_number",
-               "dangerous_goods", "unidentified_hazard")
+               "dangerous_goods", "unidentified_hazard", "multiple_shipments")
     if draft.intent != "freight_request" and not any(getattr(draft, f) for f in details):
         raise NotARequest(draft.intent)
     if draft.unidentified_hazard or (draft.dangerous_goods and not draft.hazmat_un_number):
         raise UnidentifiedHazard("dangerous goods described without a UN number")
-    fields = draft.model_dump(exclude={"intent", "dangerous_goods", "unidentified_hazard"})
+    # after the hazard check, which must still bind a reviewer who completes the fields
+    if draft.multiple_shipments:
+        raise MultipleShipments("more than one shipment: submit each one separately")
+    fields = draft.model_dump(exclude={"intent", "dangerous_goods", "unidentified_hazard",
+                                       "multiple_shipments"})
     if fields["hazmat_un_number"]:   # "UN 3480" and "un-3480" mean UN3480
         fields["hazmat_un_number"] = re.sub(r"[\s.-]", "", fields["hazmat_un_number"]).upper()
     named = {str(fields[k]).casefold() for k in ("shipper", "consignee")}

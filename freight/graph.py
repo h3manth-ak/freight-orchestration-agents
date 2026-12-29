@@ -1,19 +1,24 @@
 from langgraph.graph import END, START, StateGraph
 
 from . import nodes, routing
+from .agents import LaneAdvisor, Synthesizer
 from .parser import Extractor, rule_extractor
 from .state import AgentState
 
 
-def build_graph(checkpointer=None, extract: Extractor = rule_extractor):
-    """A checkpointer is required for any run that may pause for a human."""
+def build_graph(checkpointer=None, extract: Extractor = rule_extractor,
+                advise: LaneAdvisor | None = None, synthesize: Synthesizer | None = None):
+    """A checkpointer is required for any run that may pause for a human.
+
+    Without `advise` and `synthesize`, 3A and 4 use rules alone.
+    """
     g = StateGraph(AgentState)
     g.add_node("router", nodes.make_router(extract))     # Node 1
     g.add_node("sanctions", nodes.sanctions_agent)       # Node 2
     g.add_node("fanout", nodes.fanout)
-    g.add_node("logistics_3a", nodes.logistics_agent)    # Node 3A
+    g.add_node("logistics_3a", nodes.make_logistics(advise))   # Node 3A
     g.add_node("compliance_3b", nodes.compliance_agent)  # Node 3B
-    g.add_node("auditor", nodes.financial_auditor)       # Node 4
+    g.add_node("auditor", nodes.make_auditor(synthesize))      # Node 4
     g.add_node("human", nodes.human_override)            # Node 5
     g.add_node("dispatch", nodes.dispatch)
 

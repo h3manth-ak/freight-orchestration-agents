@@ -23,9 +23,9 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 
 import demo
-from freight import artifacts, mcp_server
+from freight import artifacts, mcp_server, wording
 from freight.graph import build_graph
-from freight.nodes import CREDIT, MODES, available_credit
+from freight.nodes import CREDIT, MODES, available_credit, itemised_quote
 from freight.parser import rule_extractor
 
 UI_DIR = Path(os.environ.get("FREIGHT_UI_DIR") or demo.HERE / ".artifacts" / "ui")
@@ -71,9 +71,14 @@ class Capture(logging.Handler):
 def make_extractor(flag):
     if not flag:
         return rule_extractor
-    factory, key = demo.MODELS[flag]
+    factory, key, _ = demo.MODELS[flag]
     demo.load_model_key(key)
     return factory()
+
+
+def make_agents(flag):
+    """The logistics and synthesizer agents; rules alone when offline."""
+    return demo.MODELS[flag][2]() if flag else (None, None)
 
 
 @st.cache_resource
@@ -96,7 +101,7 @@ def stream(payload, flag, fault):
     root.addHandler(handler)
     root.setLevel(logging.INFO)
     try:
-        graph = build_graph(saver(), make_extractor(flag))
+        graph = build_graph(saver(), make_extractor(flag), *make_agents(flag))
         if fault:
             mcp_server.FAULTS["find_routes"] = 1
         last = time.perf_counter()
@@ -141,46 +146,83 @@ def config():
 
 
 def diagram(trace, paused):
+    """Top to bottom, with the paths back dashed, so the labels stay readable."""
     seen = {step["node"] for step in trace}
-    lines = ["digraph {", "rankdir=LR;",
-             'node [shape=box style="rounded,filled" fillcolor=white color=gray];',
+    back = {("auditor", "fanout"), ("human", "sanctions"), ("human", "dispatch"),
+            ("human", "router"), ("dispatch", "human")}
+    lines = ["digraph {", "rankdir=TB; nodesep=0.3; ranksep=0.25;",
+             'node [shape=box style="rounded,filled" fillcolor=white color=gray fontsize=13];',
              "edge [color=gray];"]
     for key, label in NODES.items():
         colour = "gold" if key == "human" and paused else "palegreen" if key in seen else "white"
         lines.append(f'{key} [label="{label}" fillcolor={colour}];')
-    lines += [f"{a} -> {b};" for a, b in EDGES]
+    lines += [f"{a} -> {b}" + (" [style=dashed constraint=false];" if (a, b) in back else ";")
+              for a, b in EDGES]
     return "\n".join(lines + ["}"])
 
 
+def show_quote(quote):
+    budget, total, over = st.columns(3)
+    budget.metric("Budget", wording.money(quote["budget_usd"]))
+    total.metric("Total cost", wording.money(quote["total_usd"]))
+    over.metric("Over budget", wording.money(quote["over_budget_usd"]))
+    st.dataframe([{"Cost": line["item"], "Amount": wording.money(line["usd"]),
+                   "Worked out by": line["source"]} for line in quote["lines"]],
+                 hide_index=True)
+    st.write(md(wording.journey(quote)))
+    st.write(md(f"Documents needed: {wording.documents(quote['documents'])}"))
+    if quote.get("lane_reason"):
+        st.write(md(f"Logistics agent: {quote['lane_reason']}"))
+    with st.expander("Source references"):
+        for line in quote["lines"]:
+            st.caption(f"{line['item']}: {line['ref']}")
+
+
 def decision_panel(pause, values, flag):
-    st.warning("Paused for a human decision")
+    st.subheader("Your decision is needed")
     for item in pause["violations"]:
-        st.write(f"**{item['code']}**: {md(item['detail'])}")
+        st.warning(md(wording.explain(item)))
     for item in pause["recent_errors"]:
-        st.error(f"{item['node']} {item['code']}: {md(item['detail'])}")
+        st.error(md(wording.trouble(item)))
+    if pause.get("quote"):   # a pause saved by an older version has none
+        show_quote(pause["quote"])
+    brief = pause.get("briefing")
+    if brief:
+        st.caption("Advice written by a model. The figures and choices come from code.")
+        st.write(md(brief["summary"]))
+        for option in brief["options"]:
+            st.write(f"- {md(option)}")
     key = f"{st.session_state.thread}-{len(st.session_state.trace)}"
-    action = st.radio("Action", pause["allowed_actions"], horizontal=True, key="a" + key)
+    shipment = pause["shipment"]
+    # nothing is preselected: a stray click must not cancel or approve an order
+    action = st.radio("What should happen?", pause["allowed_actions"], index=None,
+                      format_func=lambda a: wording.action_label(a, bool(shipment)),
+                      horizontal=True, key="a" + key)
+    if not action:
+        return
     with st.form("decision" + key):
-        reviewer = st.text_input("Reviewer", "ops-manager")
+        reviewer = st.text_input("Your name or role", "ops-manager")
         decision = {"action": action}
-        shipment = pause["shipment"]
         if action == "reroute":
             if shipment:
                 for field in ("budget_usd", "deadline_days"):
-                    new = st.number_input(field, 1, value=shipment[field])
+                    new = st.number_input(wording.FIELDS[field].capitalize(), 1,
+                                          value=shipment[field])
                     if new != shipment[field]:
                         decision.setdefault("updates", {})[field] = int(new)
             else:
                 fields = st.text_area("Shipment fields (JSON)", "{}")
             decision["allowed_modes"] = st.multiselect(
-                "Only these modes (empty means any)", MODES, values.get("allowed_modes") or [])
+                "Only these transport modes (empty means any)", MODES,
+                values.get("allowed_modes") or [])
         elif action == "approve_override":
             decision["quote_hash"] = pause["quote_hash"]
-            st.write(f"Approves ${pause['projected_usd']:,} (quote {pause['quote_hash']})")
+            st.write(md(f"You are approving a total of {wording.money(pause['projected_usd'])}."))
         elif action == "clear_match":
             decision["clear_token"] = pause["clear_token"]
-            decision["reason"] = st.text_input("Reason for clearing the match")
-        if st.form_submit_button("Submit decision", type="primary"):
+            decision["reason"] = st.text_input("Why is this a different party?")
+        label = f"Confirm: {wording.action_label(action, bool(shipment))}"
+        if st.form_submit_button(label, type="primary"):
             if action == "reroute" and not shipment:
                 try:
                     decision["updates"] = json.loads(fields)
@@ -189,6 +231,22 @@ def decision_panel(pause, values, flag):
                     return
             run(Command(resume={**decision, "reviewer": reviewer}), flag)
             st.rerun()
+
+
+def outcome(values):
+    """How a finished request ended, in words."""
+    status = values.get("status")
+    if status == "DISPATCHED":
+        st.success(md(f"Booked: {values['dispatch_id']}"))
+        quote = itemised_quote(values)
+        if quote:
+            show_quote(quote)
+    elif status == "TERMINATED":
+        st.info("The order was cancelled. Nothing was booked.")
+    elif status == "BLOCKED_SANCTIONS":
+        hits = ", ".join((values.get("screening") or {}).get("hits") or [])
+        st.error(md(f"Blocked: {hits} is on a sanctions list. Nothing was booked, "
+                    "and this cannot be overridden."))
 
 
 def main():
@@ -238,20 +296,21 @@ def main():
             st.rerun()
     if values.get("status") == "ANSWERED":
         st.info(values["messages"][-1])
-    st.graphviz_chart(diagram(st.session_state.trace, pause))
+    for notice in wording.recovered(values):
+        st.info(md(notice))
     if pause:
         decision_panel(pause, values, flag)
-    elif values.get("status") == "DISPATCHED":
-        st.success(f"Dispatched {values['dispatch_id']} for ${values['total_cost_usd']:,}")
-    elif values.get("status") not in (None, "ANSWERED"):
-        st.error(values["status"])
+    else:
+        outcome(values)
+    with st.expander("How the request moved through the agents"):
+        st.graphviz_chart(diagram(st.session_state.trace, pause), width="content")
 
     steps, state, tools, logs, booking = st.tabs(
         ["Steps", "State", "MCP calls", "Logs", "Booking"])
     with steps:
         for number, step in enumerate(st.session_state.trace, 1):
-            notes = " | ".join(step["update"].get("messages") or [])
-            with st.expander(f"Step {number} · {NODES.get(step['node'], step['node'])} "
+            notes = md(" | ".join(step["update"].get("messages") or []))
+            with st.expander(f"Step {number}: {NODES.get(step['node'], step['node'])} "
                              f"({step['ms']} ms) {notes}"):
                 st.caption("What this node wrote to state")
                 st.json(step["update"])

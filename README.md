@@ -6,8 +6,8 @@ the parties, finds a lane, works out customs duties and documents, checks credit
 and then books it or pauses for a human.
 
 **Status:** the pipeline runs end to end. The MCP tools, watchlists, rates, credit ledger and
-booking are **mocks with invented data**. A model reads the request; code makes every
-decision.
+booking are **mocks with invented data**. Models read the request, propose a lane and brief
+the reviewer; code verifies the lane and makes every screening, limit and approval decision.
 
 ## How it works
 
@@ -29,6 +29,9 @@ flowchart LR
 This is the main path. [The design](docs/design.md) has the full graph, including blocked,
 refused and answered requests.
 
+- **Three model-driven agents:** the router reads the request, the logistics agent calls the
+  routing tool and picks a lane, and the synthesizer explains a failed audit. Code checks
+  each result, and the pipeline still works if a model is unavailable.
 - **Screening comes first** and fails closed: a denied party ends the run.
 - **3A and 3B run in parallel** and the auditor waits for both.
 - **State stays small.** Raw MCP replies are stored outside the graph; state keeps validated
@@ -57,7 +60,7 @@ streamlit run ui.py
 
 Type your own request or question, or keep the sample. The page shows each node, MCP call,
 log line and state change, and takes the human decision when a run pauses. The sidebar picks
-who reads the request, can break one routing reply to show the retry, shows the credit left
+which models run (or rules alone), can break one routing reply to show the retry, shows the credit left
 and resets the mock bookings. It has no login and listens on `localhost` only.
 
 ### Command line
@@ -66,6 +69,7 @@ and resets the mock bookings. It has no login and listens on `localhost` only.
 python demo.py start                       # over-budget hazmat shipment, pauses
 python demo.py start "<your request or question>"
 python demo.py resume approve_override <quote_hash>   # new process, resumes from SQLite
+python demo.py start --json                           # also print the full pause payload
 ```
 
 Other decisions at a pause:
@@ -104,7 +108,7 @@ no credit. The mock covers AE, CN, DE, FR, GB, IN, JP, NL, SG and US.
 
 | Path | Contents |
 |---|---|
-| `freight/` | state and reducers, parser, agents, routing, graph, MCP client and server, artifact store |
+| `freight/` | state and reducers, parser, model-driven agents, routing, graph, MCP client and server, artifact store |
 | `demo.py`, `ui.py` | command-line and web front ends |
 | `tests/` | tests that need no key or network |
 | `evals/` | live extraction evaluation (billed) |

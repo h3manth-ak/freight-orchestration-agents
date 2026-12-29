@@ -14,10 +14,13 @@ from langchain_core.messages import AIMessage
 from langgraph.types import interrupt
 from pydantic import ValidationError
 
-from . import artifacts
-from .mcp_client import Customs, Routes, ToolFailure, call_tool, screen_parties
-from .parser import Extractor, NotARequest, UnidentifiedHazard
-from .state import MAX_REROUTES, MAX_RETRIES, RESET, AgentState, Shipment
+from . import artifacts, wording
+from .agents import LaneAdvisor, Synthesizer
+from .mcp_client import (Customs, Routes, ToolFailure, call_tool, check_contract,
+                         screen_parties)
+from .parser import Extractor, MultipleShipments, NotARequest, UnidentifiedHazard
+from .state import (MAX_EXTRACTION_RETRIES, MAX_OUTAGE_RETRIES, MAX_REROUTES,
+                    MAX_RETRIES, RESET, AgentState, Shipment)
 
 MAX_REQUEST = 4000   # characters; longer input is refused before any model sees it
 # UN3480, U.N. 3480, UN/ID No. 3480, "UN number(s) 3480", UN3480s, "3480 plus 3090"
@@ -70,12 +73,16 @@ MODES = ("air", "sea", "rail")
 
 def fresh_request() -> dict:
     """Nothing derived from an earlier request on this thread may carry over."""
-    return {"request_id": uuid.uuid4().hex, "screening": None, "logistics": None, "compliance": None, "status": None,
-            "dispatch_id": None, "total_cost_usd": None, "quote_hash": None,
-            "human_decision": None, "reroute_count": 0, "allowed_modes": [],
-            "cleared_parties": [], "decisions": [], "refusal": None,
-            "hazmat_required": False,
-            "route": None, "retry_counts": {RESET: 1}}
+    return {
+        "request_id": uuid.uuid4().hex,
+        "screening": None, "logistics": None, "compliance": None,
+        "total_cost_usd": None, "quote_hash": None, "route": None, "briefing": None,
+        "status": None, "dispatch_id": None,
+        "human_decision": None, "refusal": None, "decisions": [],
+        "allowed_modes": [], "cleared_parties": [], "hazmat_required": False,
+        "reroute_count": 0, "outage_retries": 0, "extraction_retries": 0,
+        "retry_counts": {RESET: 1},
+    }
 
 
 def ledger() -> Path:
@@ -122,10 +129,24 @@ def violation(code: str, detail: str, waivable: bool = False) -> dict:
     return {"code": code, "detail": detail[:200], "waivable": waivable}
 
 
+# asking again cannot change these answers
+PERMANENT = {"MCP_TOOL_ERROR", "MCP_CONTRACT_CHANGED"}
+
+
+def drifted(errors: list, node: str) -> bool:
+    """Has this node had a malformed reply? Then look at the schema before retrying."""
+    return any(e["node"] == node and e["code"] == "MCP_SCHEMA_MISMATCH" for e in errors)
+
+
+def this_request(state: AgentState) -> list:
+    return [e for e in state.get("errors") or []
+            if e.get("request_id") == state.get("request_id")]
+
+
 def failure(node: str, exc: ToolFailure, state: AgentState) -> dict:
     attempt = state.get("retry_counts", {}).get(node, 0) + 1
     # the tool rejected the input itself: asking again cannot help
-    spent = MAX_RETRIES - attempt + 1 if exc.code == "MCP_TOOL_ERROR" else 1
+    spent = MAX_RETRIES - attempt + 1 if exc.code in PERMANENT else 1
     return {"retry_counts": {node: spent},
             "errors": [{"node": node, "code": exc.code, "detail": exc.detail, "attempt": attempt,
                         "request_id": state.get("request_id")}]}
@@ -158,6 +179,8 @@ def make_router(extract: Extractor):
         except ValidationError as exc:
             fields = ", ".join(".".join(map(str, e["loc"])) or "request" for e in exc.errors())
             return reject("INCOMPLETE_REQUEST", f"missing/invalid: {fields}", text)
+        except MultipleShipments as exc:
+            return reject("MULTIPLE_SHIPMENTS", str(exc), text)
         except UnidentifiedHazard as exc:
             return {**reject("HAZMAT_UNRESOLVED", str(exc), text), "hazmat_required": True}
         except Exception as exc:   # model or parser boundary: fail to a human
@@ -173,7 +196,8 @@ def make_router(extract: Extractor):
         if shipment.hazmat_un_number and shipment.hazmat_un_number not in declared:
             found = f"{shipment.hazmat_un_number} is not written in the request"
             return {**reject("HAZMAT_UNRESOLVED", found, text), "hazmat_required": True}
-        return {**fresh_request(), "declared_un": declared, "shipment": shipment.model_dump(), "raw_request": "", "violations": [],
+        return {**fresh_request(), "declared_un": declared,
+                "shipment": shipment.model_dump(), "raw_request": "", "violations": [],
                 "messages": say(f"Parsed {shipment.origin}->{shipment.destination}")}
 
     def input_router(state: AgentState) -> dict:
@@ -181,6 +205,7 @@ def make_router(extract: Extractor):
         # a retry is the same request: keep its decision history, whatever the result
         if (state.get("human_decision") or {}).get("action") == "retry_extraction":
             out["decisions"] = state.get("decisions") or []
+            out["extraction_retries"] = state.get("extraction_retries") or 0
         return out
 
     return input_router
@@ -194,14 +219,19 @@ def sanctions_agent(state: AgentState) -> dict:
     names = [s["customer_id"], s["shipper"], s["consignee"], *s.get("other_parties", [])]
     for attempt in range(1, MAX_RETRIES + 1):
         try:
+            # this screening's own failures, not an earlier pass's
+            if drifted(errors, "sanctions"):
+                check_contract("screen_entities", {"names": names})
             result, ref = screen_parties(names)
             break
         except ToolFailure as exc:
             errors.append({"node": "sanctions", "code": exc.code,
                            "detail": exc.detail, "attempt": attempt,
                            "request_id": state.get("request_id")})
-    else:
-        return {"errors": errors, "screening": {"status": "UNKNOWN"},
+            if exc.code == "MCP_CONTRACT_CHANGED":
+                break
+    if len(errors) == attempt:   # the last attempt failed too
+        return {"errors": errors, "screening": {"status": "UNKNOWN"}, "briefing": None,
                 "violations": [violation("SCREENING_UNAVAILABLE", "sanctions tool failed")]}
 
     # a reviewer may have cleared a possible match; a denial can never be cleared
@@ -212,6 +242,7 @@ def sanctions_agent(state: AgentState) -> dict:
     status = "DENIED" if "DENIED" in verdicts else "REVIEW" if "REVIEW" in verdicts else "CLEAR"
     hits = [h.name for h in open_hits]
     update: dict = {"errors": errors, "violations": [],   # replaces any earlier finding
+                    "briefing": None,
                     "screening": {"status": status, "hits": hits, "ref": ref},
                     "messages": say(f"Sanctions screening: {status}")}
     if status == "REVIEW":
@@ -227,30 +258,95 @@ def fanout(state: AgentState) -> dict:
 
 
 # ---- Node 3A ---------------------------------------------------------------
-def logistics_agent(state: AgentState) -> dict:
-    if state.get("logistics"):       # already succeeded: retries do not redo it
-        return {}
-    s = state["shipment"]
-    try:
-        routes, ref = call_tool("find_routes", {
-            "origin": s["origin"], "destination": s["destination"],
-            "weight_kg": s["weight_kg"], "hazmat": bool(s["hazmat_un_number"])}, Routes)
-    except ToolFailure as exc:
-        return failure("logistics", exc, state)
-
-    allowed = state.get("allowed_modes") or []
-    lanes = [ln for ln in routes.lanes
-             if (not allowed or ln.mode in allowed)
-             and (ln.accepts_dg or not s["hazmat_un_number"])]
-    in_time = [ln for ln in lanes if ln.transit_days <= s["deadline_days"]]
-    # cheapest lane that meets the deadline; if none does, offer the fastest
+def rule_lane(lanes: list, in_time: list):
+    """The cheapest lane that meets the deadline; if none does, the fastest."""
     if in_time:
-        best = min(in_time, key=lambda ln: (ln.cost_usd, ln.transit_days))
-    else:
-        best = min(lanes, key=lambda ln: (ln.transit_days, ln.cost_usd), default=None)
-    return {"logistics": {"lane": best.model_dump() if best else None,
-                          "options": len(lanes), "ref": ref},
-            "messages": say(f"Lane: {best.lane_id if best else 'none'}")}
+        return min(in_time, key=lambda ln: (ln.cost_usd, ln.transit_days))
+    return min(lanes, key=lambda ln: (ln.transit_days, ln.cost_usd), default=None)
+
+
+def why_not(lane_id: str, lanes: list, in_time: list, budget: int) -> str | None:
+    """Why a model's choice cannot be booked, or None if it can."""
+    picked = next((ln for ln in lanes if ln.lane_id == lane_id), None)
+    if picked is None:
+        return f"{lane_id[:40]!r} is not an eligible lane"
+    if in_time and picked not in in_time:
+        return f"{picked.lane_id} misses the deadline"
+    if any(ln.cost_usd <= picked.cost_usd and ln.transit_days <= picked.transit_days
+           and (ln.cost_usd, ln.transit_days) != (picked.cost_usd, picked.transit_days)
+           for ln in lanes):
+        return f"another lane is as cheap and as fast as {picked.lane_id}, or better"
+    if picked.cost_usd > budget >= rule_lane(lanes, in_time).cost_usd:
+        return f"{picked.lane_id} is over budget and a suitable lane is not"
+    return None
+
+
+def note(node: str, code: str, detail: str, state: AgentState) -> dict:
+    return {"node": node, "code": code, "detail": detail[:200], "attempt": 1,
+            "request_id": state.get("request_id")}
+
+
+def make_logistics(advise: LaneAdvisor | None = None):
+    def logistics_agent(state: AgentState) -> dict:
+        if state.get("logistics"):       # already succeeded: retries do not redo it
+            return {}
+        s = state["shipment"]
+        args = {"origin": s["origin"], "destination": s["destination"],
+                "weight_kg": s["weight_kg"], "hazmat": bool(s["hazmat_un_number"])}
+        allowed = state.get("allowed_modes") or []
+        fetched: list = []
+
+        def fetch():
+            if not fetched:
+                if drifted(this_request(state), "logistics"):
+                    check_contract("find_routes", args)
+                fetched.append(call_tool("find_routes", args, Routes))
+            return fetched[0]
+
+        def find_routes() -> list:
+            return [lane.model_dump() for lane in fetch()[0].lanes]
+
+        choice, problem = None, None
+        try:
+            if advise:
+                # validated fields only: no text written by the customer
+                facts = {**args, "budget_usd": s["budget_usd"],
+                         "deadline_days": s["deadline_days"],
+                         "allowed_modes": allowed or list(MODES)}
+                try:
+                    choice = advise(facts, find_routes)
+                except ToolFailure:
+                    raise        # the tool failed, not the model: take the retry path
+                except Exception as exc:
+                    problem = ("ADVICE_UNAVAILABLE", f"{type(exc).__name__}: {exc}")
+            routes, ref = fetch()
+        except ToolFailure as exc:
+            return failure("logistics", exc, state)
+
+        lanes = [ln for ln in routes.lanes
+                 if (not allowed or ln.mode in allowed)
+                 and (ln.accepts_dg or not s["hazmat_un_number"])]
+        in_time = [ln for ln in lanes if ln.transit_days <= s["deadline_days"]]
+        best, reason = rule_lane(lanes, in_time), None
+        if choice:
+            refusal = why_not(choice.lane_id, lanes, in_time, s["budget_usd"])
+            if refusal:
+                problem = ("ADVICE_REJECTED", refusal)
+            else:
+                best = next(ln for ln in lanes if ln.lane_id == choice.lane_id)
+                reason = choice.reason[:300]
+        text = f"Lane: {best.lane_id if best else 'none'}"
+        return {"logistics": {"lane": best.model_dump() if best else None,
+                              "options": len(lanes), "ref": ref,
+                              "chosen_by": "model" if reason is not None else "rule",
+                              "reason": reason},
+                "errors": [note("lane_advisor", *problem, state)] if problem else [],
+                "messages": say(f"{text}, chosen by the model: {reason}" if reason else text)}
+
+    return logistics_agent
+
+
+logistics_agent = make_logistics()   # no model: the rule alone
 
 
 # ---- Node 3B ---------------------------------------------------------------
@@ -258,11 +354,13 @@ def compliance_agent(state: AgentState) -> dict:
     if state.get("compliance"):
         return {}
     s = state["shipment"]
-    try:
-        customs, ref = call_tool("assess_customs", {
-            "origin": s["origin"], "destination": s["destination"],
+    args = {"origin": s["origin"], "destination": s["destination"],
             "cargo_value_usd": s["cargo_value_usd"],
-            "hazmat_un_number": s["hazmat_un_number"]}, Customs)
+            "hazmat_un_number": s["hazmat_un_number"]}
+    try:
+        if drifted(this_request(state), "compliance"):
+            check_contract("assess_customs", args)
+        customs, ref = call_tool("assess_customs", args, Customs)
         if s["hazmat_un_number"] and "dangerous_goods_declaration" not in customs.documents:
             raise ToolFailure("MCP_SCHEMA_MISMATCH",
                               f"{ref} no dangerous goods declaration for hazmat cargo")
@@ -273,6 +371,11 @@ def compliance_agent(state: AgentState) -> dict:
 
 
 # ---- Node 4 ----------------------------------------------------------------
+def audit_line(total: int | None, issues: int) -> str:
+    cost = "no total" if total is None else f"total ${total:,}"
+    return f"Audit: {cost}, {issues} issue{'' if issues == 1 else 's'}"
+
+
 def financial_auditor(state: AgentState) -> dict:
     """Fan-in barrier. Decides the route; the edge function only reads it."""
     failed = [n for n in ("logistics", "compliance") if not state.get(n)]
@@ -304,7 +407,33 @@ def financial_auditor(state: AgentState) -> dict:
     return {"violations": violations, "total_cost_usd": total,
             "quote_hash": hashlib.sha256(quote.encode()).hexdigest()[:16],
             "route": "interrupt_for_human_override" if violations else "dispatch_approved",
-            "messages": say(f"Audit: total={total} violations={len(violations)}")}
+            "messages": say(audit_line(total, len(violations)))}
+
+
+def make_auditor(synthesize: Synthesizer | None = None):
+    """The audit is code. A model may then explain a failed one to the reviewer."""
+    def auditor(state: AgentState) -> dict:
+        out = {**financial_auditor(state), "briefing": None}
+        if not synthesize or out["route"] != "interrupt_for_human_override":
+            return out
+        after = {**state, **out}
+        quote = itemised_quote(after)
+        if quote:
+            quote["lines"] = [{k: v for k, v in line.items() if k != "ref"}
+                              for line in quote["lines"]]
+        try:
+            brief = synthesize({
+                "problems": [wording.explain(v) for v in out["violations"]], "quote": quote,
+                "choices": [{"name": wording.ACTIONS[a], "effect": wording.EFFECTS[a]}
+                            for a in allowed_actions(after)]})
+            out["briefing"] = {"summary": brief.summary[:800],
+                               "options": [o[:200] for o in brief.options[:4]]}
+        except Exception as exc:   # advice is optional: the pause works without it
+            out["errors"] = [note("synthesizer", "ADVICE_UNAVAILABLE",
+                                  f"{type(exc).__name__}: {exc}", state)]
+        return out
+
+    return auditor
 
 
 # ---- Node 5 ----------------------------------------------------------------
@@ -322,12 +451,17 @@ def screening_outage(state: AgentState) -> bool:
 def allowed_actions(state: AgentState) -> list[str]:
     violations = state.get("violations") or []
     actions = ["terminate"]
-    # trying again after an outage is not a change of plan, so it is never used up
-    if screening_outage(state) or (state.get("reroute_count") or 0) < MAX_REROUTES:
+    # trying again after an outage is not a change of plan, so it has its own limit
+    if screening_outage(state):
+        replans, limit = state.get("outage_retries") or 0, MAX_OUTAGE_RETRIES
+    else:
+        replans, limit = state.get("reroute_count") or 0, MAX_REROUTES
+    if replans < limit:
         actions.append("reroute")
     if violations and all(v["waivable"] for v in violations):
         actions.append("approve_override")
-    if {v["code"] for v in violations} == {"EXTRACTION_FAILED"}:
+    if ({v["code"] for v in violations} == {"EXTRACTION_FAILED"}
+            and (state.get("extraction_retries") or 0) < MAX_EXTRACTION_RETRIES):
         actions.append("retry_extraction")   # the model may only have been unavailable
     if {v["code"] for v in violations} == {"SANCTIONS_REVIEW"}:
         actions.append("clear_match")
@@ -385,7 +519,9 @@ def replan(state: AgentState, decision: dict) -> dict:
             "human_decision": recorded(decision), "shipment": shipment.model_dump(),
             "raw_request": "", "violations": [], "allowed_modes": modes,
             "reroute_count": (state.get("reroute_count") or 0)
-            + (0 if screening_outage(state) else 1)}
+            + (0 if screening_outage(state) else 1),
+            "outage_retries": (state.get("outage_retries") or 0)
+            + (1 if screening_outage(state) else 0)}
 
 
 def human_override(state: AgentState) -> dict:
@@ -408,6 +544,27 @@ def recent_errors(state: AgentState) -> list:
     return [{k: e[k] for k in ("node", "code", "detail")} for e in mine[-3:] + refusal]
 
 
+def itemised_quote(state: AgentState) -> dict | None:
+    """The total broken into its parts, each with the agent and raw reply it came from."""
+    s, logistics = state.get("shipment"), state.get("logistics") or {}
+    lane, customs = logistics.get("lane"), state.get("compliance")
+    total = state.get("total_cost_usd")
+    if not (s and lane and customs) or total is None:
+        return None
+    lines = [("Freight", lane["cost_usd"], "3A logistics", logistics["ref"]),
+             ("Import duty", customs["duty_usd"], "3B compliance", customs["ref"]),
+             ("Hazmat surcharge", customs["hazmat_surcharge_usd"], "3B compliance",
+              customs["ref"])]
+    return {"lines": [dict(zip(("item", "usd", "source", "ref"), line)) for line in lines],
+            "total_usd": total, "budget_usd": s["budget_usd"],
+            "over_budget_usd": max(0, total - s["budget_usd"]),
+            "lane": f"{lane['lane_id']} ({lane['mode']})",
+            "transit_days": lane["transit_days"], "deadline_days": s["deadline_days"],
+            "documents": customs["documents"],
+            "chosen_by": logistics.get("chosen_by", "rule"),
+            "lane_reason": logistics.get("reason")}
+
+
 def review(state: AgentState) -> dict:
     # This node re-runs from the top on resume: no side effects before interrupt().
     actions = allowed_actions(state)
@@ -417,6 +574,7 @@ def review(state: AgentState) -> dict:
         "clear_token": clear_token(state) if "clear_match" in actions else None,
         "shipment": state.get("shipment"), "raw_request": state.get("raw_request"),
         "projected_usd": state.get("total_cost_usd"), "quote_hash": state.get("quote_hash"),
+        "quote": itemised_quote(state), "briefing": state.get("briefing"),
         "provenance": {k: (state.get(k) or {}).get("ref")
                        for k in ("screening", "logistics", "compliance")}})
 
@@ -435,6 +593,7 @@ def review(state: AgentState) -> dict:
                 "decisions": history(state, decision)}
     if action == "retry_extraction":   # the request text is still in state
         return {"human_decision": recorded(decision), "refusal": None,
+                "extraction_retries": (state.get("extraction_retries") or 0) + 1,
                 "decisions": history(state, decision)}
     if action == "clear_match":
         screening = state.get("screening") or {}
@@ -479,6 +638,7 @@ def dispatch(state: AgentState) -> dict:
         credit = available_credit(state["shipment"].get("customer_id"))
         if state["total_cost_usd"] > credit:
             return {"human_decision": None, "route": "interrupt_for_human_override",
+                    "briefing": None,
                     "violations": [violation("CREDIT_EXCEEDED", f"only ${credit:,} left")]}
         # Write fully, then publish with link(): atomic, and it never overwrites.
         handle, temp = tempfile.mkstemp(dir=record_path.parent, suffix=".tmp")
@@ -489,7 +649,8 @@ def dispatch(state: AgentState) -> dict:
                            "lane": (state.get("logistics") or {}).get("lane"),
                            **{k: customs.get(k) for k in
                               ("duty_usd", "hazmat_surcharge_usd", "documents")},
-                           "approval": decision if approved else None, "screening_ref": screening_ref,
+                           "approval": decision if approved else None,
+                           "screening_ref": screening_ref,
                            "decisions": state.get("decisions") or []}, record)
             os.link(temp, record_path)
         except FileExistsError:

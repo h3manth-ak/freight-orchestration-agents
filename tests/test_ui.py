@@ -5,7 +5,8 @@ import pytest
 
 import demo
 from freight import nodes
-from freight.parser import NotARequest
+from freight.agents import Briefing, LaneChoice
+from freight.parser import NotARequest, rule_extractor
 
 AppTest = pytest.importorskip("streamlit.testing.v1").AppTest
 
@@ -29,11 +30,12 @@ def test_pause_then_approve(tmp_path, monkeypatch):
     app = AppTest.from_file(APP, default_timeout=120).run()
     click(app, "Run request")
     assert not app.exception
-    assert app.warning[0].value == "Paused for a human decision"
+    assert app.warning[0].value.startswith("This shipment costs more than the budget")
+    assert app.radio[0].value is None and len(app.button) == 2   # nothing preselected
     app.radio[0].set_value("approve_override").run()
-    click(app, "Submit decision")
+    click(app, "Confirm: Approve anyway")
     assert not app.exception
-    assert app.success[0].value.startswith("Dispatched DSP-")
+    assert app.success[0].value.startswith("Booked: DSP-")
 
 
 def test_denied_party_is_blocked(tmp_path, monkeypatch):
@@ -43,7 +45,7 @@ def test_denied_party_is_blocked(tmp_path, monkeypatch):
         "Denied party (blocked)").run()
     click(app, "Run request")
     assert not app.exception
-    assert any(e.value == "BLOCKED_SANCTIONS" for e in app.error)
+    assert any(e.value.startswith("Blocked: Volkov Arms Trading") for e in app.error)
 
 
 def test_without_a_key_the_offline_parser_is_selected(tmp_path, monkeypatch):
@@ -62,7 +64,8 @@ def test_your_own_question_is_read_by_the_model_and_answered(tmp_path, monkeypat
 
     monkeypatch.setenv("FREIGHT_UI_DIR", str(tmp_path / "ui"))
     monkeypatch.setenv("OPENAI_API_KEY", "unused")
-    monkeypatch.setitem(demo.MODELS, "--openai", (lambda: extract, "OPENAI_API_KEY"))
+    monkeypatch.setitem(demo.MODELS, "--openai", (lambda: extract, "OPENAI_API_KEY",
+                                                    lambda: (None, None)))
     app = AppTest.from_file(APP, default_timeout=120).run()
     assert app.text_area[0].value == demo.FREE_REQUEST
     app.text_area[0].input("Who is the president of America?").run()
@@ -85,11 +88,11 @@ def test_a_run_that_stopped_halfway_can_be_continued(tmp_path, monkeypatch):
     app = AppTest.from_file(APP, default_timeout=120).run()
     click(app, "Run request")
     app.radio[0].set_value("approve_override").run()
-    click(app, "Submit decision")
+    click(app, "Confirm: Approve anyway")
     assert any("disk full" in e.value for e in app.error)
     click(app, "Continue the run")
     assert not app.exception and not app.error
-    assert app.success[0].value.startswith("Dispatched DSP-")
+    assert app.success[0].value.startswith("Booked: DSP-")
 
 
 def test_request_text_is_not_rendered_as_markdown(tmp_path, monkeypatch):
@@ -100,3 +103,35 @@ def test_request_text_is_not_rendered_as_markdown(tmp_path, monkeypatch):
     click(app, "Run request")
     assert not app.exception
     assert not any("![x](" in m.value for m in app.markdown if "SANCTIONS" in m.value)
+
+
+def test_the_agents_reasoning_is_shown_as_plain_text(tmp_path, monkeypatch):
+    def advise(facts, find_routes):
+        find_routes()
+        return LaneChoice(lane_id="SEA-7", reason="cheapest ![x](http://example.invalid)")
+
+    def synthesize(findings):
+        return Briefing(summary="Over budget.", options=["Approve the override"])
+
+    monkeypatch.setenv("FREIGHT_UI_DIR", str(tmp_path / "ui"))
+    monkeypatch.setenv("OPENAI_API_KEY", "unused")
+    monkeypatch.setitem(demo.MODELS, "--openai",
+                        (lambda: lambda text: rule_extractor(demo.REQUEST), "OPENAI_API_KEY",
+                         lambda: (advise, synthesize)))
+    app = AppTest.from_file(APP, default_timeout=120).run()
+    click(app, "Run request")
+    assert not app.exception
+    shown = [m.value for m in app.markdown]
+    assert "Over budget." in shown and "- Approve the override" in shown
+    assert any(v.startswith("Logistics agent: cheapest") for v in shown)
+    assert not any("![x](" in v for v in shown)
+
+
+def test_a_recovered_failure_is_said_in_words(tmp_path, monkeypatch):
+    monkeypatch.setenv("FREIGHT_UI_DIR", str(tmp_path / "ui"))
+    app = AppTest.from_file(APP, default_timeout=120).run()
+    click(app, "Run request")
+    assert any("routing service failed at first" in i.value for i in app.info)
+    app.radio[0].set_value("terminate").run()
+    click(app, "Confirm: Cancel order")
+    assert any("cancelled" in i.value for i in app.info)

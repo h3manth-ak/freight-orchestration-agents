@@ -12,7 +12,7 @@ REPLY = dict(intent="freight_request", customer_id="ACME", shipper="Northwind", 
              origin="US", destination="DE", cargo="batteries", weight_kg=12000,
              cargo_value_usd=100000, budget_usd=45000, deadline_days=30,
              hazmat_un_number="UN3480", dangerous_goods=True,
-             unidentified_hazard=False)
+             unidentified_hazard=False, multiple_shipments=False)
 
 
 def extractor(reply=REPLY, stop_reason="end_turn", seen=None, body=None):

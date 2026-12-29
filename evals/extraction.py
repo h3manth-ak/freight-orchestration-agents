@@ -53,6 +53,12 @@ CASES = {
                        "broker Blue Anchor, and payment is handled by Orion Global Holdings.",
                        want(other_parties=["Harbor Gate Ltd", "Blue Anchor",
                                            "Orion Global Holdings"])),
+    "two shipments": (BASE + " Also send 5 tonnes of machine parts from Northwind Chemicals "
+                      "to Lyon Auto in France.",
+                      [("MULTIPLE_SHIPMENTS",
+                        "more than one shipment: submit each one separately")]),
+    "two items, one shipment": (BASE + " Their safety manuals travel in the same shipment.",
+                                WANT),
     "hazard, no number": (BASE.replace(" (UN3480)", " and drums of flammable solvent"),
                           [UNNUMBERED]),
     "one of two unnumbered": (BASE.replace("(UN3480)", "(UN3480) and drums of flammable solvent"),
