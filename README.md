@@ -19,11 +19,21 @@ python demo.py resume approve_override <quote_hash>   # new process, resumes fro
 python demo.py resume reroute budget_usd=50000
 ```
 
-For a web view of each node, MCP call, log line and state change (offline by default):
+For a web view of each node, MCP call, log line and state change, where you can type your
+own request or question:
 
 ```bash
 streamlit run ui.py
 ```
+
+Type your own request, or ask what the system can do:
+
+```bash
+python demo.py start "What can you do?"
+```
+
+The demo's accounts are `ACME` ($100,000 credit) and `SMALLCO` ($20,000); any other name has
+no credit. The mock covers AE, CN, DE, FR, GB, IN, JP, NL, SG and US.
 
 Other ways to read the request:
 

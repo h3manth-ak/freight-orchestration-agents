@@ -26,6 +26,12 @@ fake HTTP transport. Every other node is deterministic. Extracted figures (budge
 weight, countries) are only checked for format; UN numbers are the one value cross-checked
 against the text.
 
+**Questions that are not freight requests.** The same model call labels the message as a
+freight request, a question about the assistant, or off topic. The last two end the run
+with a fixed reply: nothing is screened, paused or booked, and the model writes none of the
+text. Shipment details outrank the label, so a real request is not waved away. The offline
+parser does not do this.
+
 **Why the other agents are not model-driven.** Each is an agent in the graph sense: it owns
 one responsibility, its own tool and its own slice of state, and runs independently (3A and
 3B in parallel). Their decisions are screening verdicts, money and limits, where the same
@@ -41,6 +47,7 @@ flowchart TD
     S([START]) --> R[1 Input Router & Segmenter]
     R -->|parsed| G[2 Global Sanctions Agent]
     R -->|rejected| H[5 Human-in-the-Loop]
+    R -->|greeting or question| Q([END answered])
     G -->|CLEAR| F((fanout))
     G -->|REVIEW or tool down| H
     G -->|DENIED| E([END blocked])
@@ -243,6 +250,7 @@ the client connects to it in memory; `mcp_client.TARGET` can be a URL or stdio p
 | FR-5 parallel, then audit | `graph.py` | `test_graph.py` |
 | FR-6 credit and budget | `financial_auditor` | `test_auditor.py` |
 | FR-7 pause and persist | `human_override` | `test_human.py`, `test_demo.py` |
+| FR-9 own input, general questions | `parser.py`, `demo.py`, `ui.py` | `test_openai_extractor.py`, `test_demo.py`, `test_ui.py` |
 | FR-8 three routes | `after_auditor` | `test_routing.py`, `test_graph.py` |
 | NFR-1 fail closed | `screen_parties`, `sanctions_agent` | `test_sanctions.py`, `test_mcp.py` |
 | NFR-2 bounded loops | `state.py` limits | `test_graph.py`, `test_human.py` |
