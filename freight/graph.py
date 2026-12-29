@@ -33,5 +33,6 @@ def build_graph(checkpointer=None, extract: Extractor = rule_extractor):
     g.add_conditional_edges("human", routing.after_human,
                             {"human": "human", "sanctions": "sanctions",
                              "dispatch": "dispatch", "end": END})
-    g.add_edge("dispatch", END)
+    g.add_conditional_edges("dispatch", routing.after_dispatch,
+                            {"human": "human", "end": END})
     return g.compile(checkpointer=checkpointer)

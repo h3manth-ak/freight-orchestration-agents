@@ -279,6 +279,12 @@ def dispatch(state: AgentState) -> dict:
                 and decision.get("quote_hash") == state.get("quote_hash"))
     if not state.get("quote_hash") or not (state.get("route") == "dispatch_approved" or approved):
         raise RuntimeError("refusing to dispatch without an approved quote")
+    if approved:
+        # the pause may have lasted days: watchlists can change in the meantime
+        check = sanctions_agent(state)
+        status = check["screening"]["status"]
+        if status != "CLEAR":
+            return {**check, "human_decision": None, "route": "interrupt_for_human_override"}
     dispatch_id = "DSP-" + state["quote_hash"]
     ledger = artifacts.root() / "dispatch"
     ledger.mkdir(exist_ok=True)

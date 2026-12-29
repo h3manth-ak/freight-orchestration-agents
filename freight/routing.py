@@ -17,6 +17,11 @@ def after_auditor(state: AgentState) -> Route:
     return state["route"]
 
 
+def after_dispatch(state: AgentState) -> str:
+    # no status means the final screening held the booking
+    return "end" if state.get("status") else "human"
+
+
 def after_human(state: AgentState) -> str:
     decision = state.get("human_decision")
     if not decision:

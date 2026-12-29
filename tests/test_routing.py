@@ -1,6 +1,6 @@
 import pytest
 
-from freight.routing import after_auditor, after_human, after_router, after_sanctions
+from freight.routing import after_auditor, after_dispatch, after_human, after_router, after_sanctions
 
 
 def test_only_a_parsed_shipment_is_screened():
@@ -25,3 +25,8 @@ def test_auditor_edge_follows_the_recorded_route(route):
     ({"action": "approve_override"}, "dispatch"), ({"action": "reroute"}, "sanctions")])
 def test_human_decision_routing(decision, target):
     assert after_human({"human_decision": decision}) == target
+
+
+def test_a_held_dispatch_returns_to_a_human():
+    assert after_dispatch({"status": None}) == "human"
+    assert after_dispatch({"status": "DISPATCHED"}) == "end"

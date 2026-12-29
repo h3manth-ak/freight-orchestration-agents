@@ -177,3 +177,23 @@ def test_hazmat_beyond_the_kept_text_is_still_required():
     del fields["hazmat_un_number"]
     out = resume(graph, config, action="reroute", updates=fields)
     assert paused(out) and out["errors"][-1]["code"] == "HAZMAT_UNRESOLVED"
+
+
+@pytest.mark.parametrize("watchlist,status", [("DENIED", "BLOCKED_SANCTIONS"), ("REVIEW", None)])
+def test_a_party_listed_during_the_pause_is_not_dispatched(monkeypatch, watchlist, status):
+    graph, config, out = start()
+    monkeypatch.setattr(mcp_server, watchlist, {"rhine"})
+    out = resume(graph, config, action="approve_override",
+                 quote_hash=paused(out)["quote_hash"])
+    assert out.get("status") == status and not out.get("dispatch_id")
+    if status is None:
+        assert "approve_override" not in paused(out)["allowed_actions"]
+
+
+def test_an_override_is_held_if_screening_is_down():
+    graph, config, out = start()
+    mcp_server.FAULTS["screen_entities"] = 99
+    out = resume(graph, config, action="approve_override",
+                 quote_hash=paused(out)["quote_hash"])
+    assert not out.get("dispatch_id")
+    assert paused(out)["violations"][0]["code"] == "SCREENING_UNAVAILABLE"
