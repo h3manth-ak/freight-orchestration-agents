@@ -112,3 +112,8 @@ def test_your_own_request_replaces_the_default(tmp_path, capsys):
     main(["start", mine, "--offline"], str(tmp_path / "c.sqlite"))
     out = capsys.readouterr().out
     assert mine in out and "status: DISPATCHED" in out and "MCP_SCHEMA" not in out
+
+
+def test_a_mistyped_flag_shows_the_usage(tmp_path):
+    with pytest.raises(SystemExit):
+        main(["start", "--offlin"], str(tmp_path / "c.sqlite"))

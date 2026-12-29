@@ -90,7 +90,9 @@ def main(argv: list[str], database: str = str(HERE / "checkpoints.sqlite")) -> N
     if flag:
         argv = argv[:-1]
     # only `start` and a retried extraction read text, so only they take a flag
-    starting = argv[:1] == ["start"] and len(argv) <= 2
+    # a mistyped flag must not be sent to the model as a request
+    starting = (argv[:1] == ["start"] and len(argv) <= 2
+                and not argv[-1].startswith("-"))
     reads_text = starting or argv == ["resume", "retry_extraction"]
     if flag and (not reads_text or flag == "--offline" and not starting):
         sys.exit(__doc__)
