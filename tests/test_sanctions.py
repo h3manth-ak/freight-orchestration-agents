@@ -50,3 +50,19 @@ def test_every_party_is_screened(party):
 
 def test_clear_result_replaces_earlier_findings():
     assert screen()["violations"] == []
+
+
+def test_denied_outranks_a_possible_match():
+    out = screen("Volkov Arms Trading", shipper="Orion Global Holdings")
+    assert out["screening"]["status"] == "DENIED" and out["status"] == "BLOCKED_SANCTIONS"
+    assert len(out["screening"]["hits"]) == 2 and out["screening"]["ref"]
+
+
+def test_possible_match_cannot_be_waived():
+    violation = screen("Orion Global Holdings")["violations"][0]
+    assert violation["code"] == "SANCTIONS_REVIEW" and violation["waivable"] is False
+
+
+def test_outage_cannot_be_waived():
+    mcp_server.FAULTS["screen_entities"] = 99
+    assert screen()["violations"][0]["waivable"] is False
