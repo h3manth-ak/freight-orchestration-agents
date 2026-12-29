@@ -56,8 +56,9 @@ class Draft(BaseModel):
 
 
 def wrap_request(text: str) -> str:
-    # a sender must not be able to close the data block and pose as instructions
-    text = re.sub(r"<\s*/?\s*request\b[^>]*>?", " ", text, flags=re.IGNORECASE)
+    # A sender must not be able to close the data block and pose as instructions.
+    # Only the brackets change: removing text could hide a party from screening.
+    text = text.replace("<", "(").replace(">", ")")
     return f"<request>\n{text}\n</request>"
 
 
