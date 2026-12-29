@@ -11,7 +11,7 @@ the Model Context Protocol (MCP).
 pip install -r requirements.txt
 pytest -q
 python demo.py start                      # over-budget hazmat shipment, pauses
-python demo.py resume approve_override    # separate process, resumes from SQLite
+python demo.py resume approve_override <quote_hash>   # new process, resumes from SQLite
 ```
 
 - [Requirements](docs/requirements.md)
