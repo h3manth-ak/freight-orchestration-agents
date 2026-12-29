@@ -55,3 +55,9 @@ def test_the_shared_safety_rules_apply():
 def test_refused_or_unfinished_replies_go_to_a_human(kwargs):
     out = route(**kwargs)
     assert out["violations"][0]["code"] == "EXTRACTION_FAILED" and out["shipment"] is None
+
+
+def test_un_spacing_and_repeated_parties_are_normalised():
+    fields = extractor(reply={**REPLY, "hazmat_un_number": "un 3480",
+                              "other_parties": ["northwind", "Harbor Gate"]})("x")
+    assert fields["hazmat_un_number"] == "UN3480" and fields["other_parties"] == ["Harbor Gate"]

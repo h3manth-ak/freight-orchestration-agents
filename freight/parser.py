@@ -61,6 +61,10 @@ def draft_fields(draft: Draft) -> dict:
     if draft.dangerous_goods and not draft.hazmat_un_number:
         raise UnidentifiedHazard("dangerous goods described without a UN number")
     fields = draft.model_dump(exclude={"dangerous_goods"})
+    if fields["hazmat_un_number"]:   # "UN 3480" and "un-3480" mean UN3480
+        fields["hazmat_un_number"] = re.sub(r"[\s.-]", "", fields["hazmat_un_number"]).upper()
+    named = {str(fields[k]).casefold() for k in ("shipper", "consignee")}
+    fields["other_parties"] = [n for n in fields["other_parties"] if n.casefold() not in named]
     return {k: v for k, v in fields.items() if v not in (None, [])}
 
 
@@ -92,14 +96,15 @@ def claude_extractor(client: anthropic.Anthropic | None = None) -> Extractor:
     return extract
 
 
-def openai_extractor(client: openai.OpenAI | None = None) -> Extractor:
+def openai_extractor(client: openai.OpenAI | None = None,
+                     model: str | None = None) -> Extractor:
     """Read free-form text with OpenAI. Credentials come from the environment."""
     client = client or openai.OpenAI(timeout=60.0)
 
     def extract(text: str) -> dict:
         try:
             response = client.responses.parse(
-                model=os.environ.get("FREIGHT_OPENAI_MODEL", OPENAI_MODEL),
+                model=model or os.environ.get("FREIGHT_OPENAI_MODEL", OPENAI_MODEL),
                 instructions=PROMPT,
                 input=wrap_request(text),
                 text_format=Draft,
