@@ -1,3 +1,6 @@
+import time
+from concurrent.futures import ThreadPoolExecutor
+
 import pytest
 
 from freight import artifacts, nodes
@@ -61,3 +64,17 @@ def test_replaying_an_approved_booking_does_not_screen_again(monkeypatch):
     first = dispatch(approved)
     monkeypatch.setattr(nodes, "sanctions_agent", lambda state: pytest.fail("screened"))
     assert dispatch(approved)["dispatch_id"] == first["dispatch_id"]
+
+
+def test_concurrent_orders_cannot_overdraw_the_credit(monkeypatch):
+    real = nodes.json.dump
+
+    def slow(*args, **kwargs):
+        time.sleep(0.2)   # hold the gap between the credit check and the booking
+        real(*args, **kwargs)
+
+    monkeypatch.setattr(nodes.json, "dump", slow)
+    orders = [{**STATE, "quote_hash": q, "total_cost_usd": 60_000} for q in ("q1", "q2")]
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(dispatch, orders))
+    assert sorted(r.get("status") or "HELD" for r in results) == ["DISPATCHED", "HELD"]

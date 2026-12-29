@@ -3,9 +3,11 @@ import hashlib
 import json
 import os
 import re
+import sqlite3
 import tempfile
 import unicodedata
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 
 from langchain_core.messages import AIMessage
@@ -61,6 +63,18 @@ def available_credit(customer_id: str) -> int:
         if record["shipment"].get("customer_id") == customer_id:
             booked += record["total_usd"]
     return CREDIT.get(customer_id, 0) - booked
+
+
+@contextmanager
+def booking_lock():
+    """One booking at a time, across processes; released even if the process dies."""
+    database = sqlite3.connect(artifacts.root() / "booking.lock", timeout=30,
+                               isolation_level=None)
+    try:
+        database.execute("BEGIN IMMEDIATE")
+        yield
+    finally:
+        database.close()
 
 
 def un_numbers(text: str) -> list[str]:
@@ -376,20 +390,23 @@ def dispatch(state: AgentState) -> dict:
         if status != "CLEAR":
             return {**check, "human_decision": None, "route": "interrupt_for_human_override"}
         screening_ref = check["screening"]["ref"]
-    # other orders may have used the credit since this one was quoted
-    credit = available_credit(state["shipment"].get("customer_id"))
-    if state["total_cost_usd"] > credit:
-        return {"human_decision": None, "route": "interrupt_for_human_override",
-                "violations": [violation("CREDIT_EXCEEDED", f"only ${credit:,} left")]}
-    # Write fully, then publish with link(): atomic, and it never overwrites.
-    handle, temp = tempfile.mkstemp(dir=record_path.parent, suffix=".tmp")
-    try:
-        with os.fdopen(handle, "w") as record:
-            json.dump({"shipment": state["shipment"], "total_usd": state["total_cost_usd"],
-                       "approval": decision or None, "screening_ref": screening_ref}, record)
-        os.link(temp, record_path)
-    except FileExistsError:
-        pass   # a replay of this step
-    finally:
-        os.unlink(temp)
-    return booked
+    with booking_lock():   # the credit check and the booking are one step
+        # other orders may have used the credit since this one was quoted
+        if record_path.exists():   # booked while we waited for the lock
+            return booked
+        credit = available_credit(state["shipment"].get("customer_id"))
+        if state["total_cost_usd"] > credit:
+            return {"human_decision": None, "route": "interrupt_for_human_override",
+                    "violations": [violation("CREDIT_EXCEEDED", f"only ${credit:,} left")]}
+        # Write fully, then publish with link(): atomic, and it never overwrites.
+        handle, temp = tempfile.mkstemp(dir=record_path.parent, suffix=".tmp")
+        try:
+            with os.fdopen(handle, "w") as record:
+                json.dump({"shipment": state["shipment"], "total_usd": state["total_cost_usd"],
+                           "approval": decision or None, "screening_ref": screening_ref}, record)
+            os.link(temp, record_path)
+        except FileExistsError:
+            pass   # a replay of this step
+        finally:
+            os.unlink(temp)
+        return booked
