@@ -78,3 +78,11 @@ def test_a_model_outage_can_be_retried_from_the_command_line(tmp_path, monkeypat
         main(["resume", "retry_extraction"], database)
     main(["resume", "retry_extraction", "--openai"], database)
     assert "BUDGET_BREACHED" in capsys.readouterr().out
+
+
+def test_a_mode_restriction_can_be_lifted():
+    assert demo.decision_from(["reroute", "mode=any"])["allowed_modes"] == []
+    assert demo.decision_from(["reroute", "mode=sea"])["allowed_modes"] == ["sea"]
+    assert "allowed_modes" not in demo.decision_from(["reroute", "budget_usd=5"])
+    with pytest.raises(SystemExit):
+        demo.decision_from(["reroute", "mode=any", "mode=sea"])

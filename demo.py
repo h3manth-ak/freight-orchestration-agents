@@ -4,7 +4,7 @@
   python demo.py start --openai        # free-form text read by OpenAI (billed)
   python demo.py start --claude        # free-form text read by Claude (billed)
   python demo.py resume approve_override <quote_hash shown at the pause>
-  python demo.py resume reroute budget_usd=50000      # also deadline_days=, mode=sea
+  python demo.py resume reroute budget_usd=50000      # also deadline_days=, mode=sea|any
   python demo.py resume retry_extraction --openai      # after a model outage (or --claude)
   python demo.py resume clear_match <clear_token> "<reason>"
   python demo.py resume terminate
@@ -64,6 +64,11 @@ def decision_from(argv: list[str]) -> dict:
         return {**decision, "clear_token": rest[0], "reason": rest[1]}
     if action == "reroute" and rest:
         updates, modes = {}, []
+        if "mode=any" in rest:   # lift an earlier restriction
+            if sum(item.startswith("mode=") for item in rest) > 1:
+                sys.exit(__doc__)
+            rest = [item for item in rest if item != "mode=any"]
+            decision["allowed_modes"] = []
         for item in rest:
             name, _, value = item.partition("=")
             if name == "mode" and value:
