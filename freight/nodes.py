@@ -20,14 +20,18 @@ from .parser import Extractor, UnidentifiedHazard
 from .state import MAX_REROUTES, MAX_RETRIES, RESET, AgentState, Shipment
 
 MAX_REQUEST = 4000   # characters; longer input is refused before any model sees it
-# UN3480, U.N. 3480, UNNo3480, "UN numbers 3480, 3090", with any dash or bracket
+# UN3480, U.N. 3480, UN/ID No. 3480, "UN number(s) 3480", UN3480s, "3480 plus 3090"
 _SEP = r"[\s#:=().\[\]\-\u2010-\u2015\u2212]*"
 # a listed number is not a UN number if it is plainly a weight, a price or a duration
 _FIGURE = (r"(?!\.[0-9])(?!\s*(?:kg|kgs|kilos?|kilograms?|t|tonnes?|tons?|lbs?|pounds?|usd|"
            r"eur|dollars?|euros?|days?|weeks?)\b)")
+_WORDS = rf"(?:(?:numbers?|num|nos?|nr|code|id|is|are|s)(?![a-z]){_SEP})*"
+_ONE = r"[0-9]{4}(?:['\u2019]?s(?![a-z]))?(?![0-9a-z])"   # also the plural "3480s"
+_JOIN = (r"(?:[,;]\s*(?:and\b|or\b|plus\b|&)?|[/&+]|and\b(?:\s+also\b)?|or\b|plus\b|"
+         r"as\s+well\s+as\b)")
 UN_NUMBER = re.compile(
-    rf"\bU\.?\s*N\.?{_SEP}(?:(?:numbers?|num|nos?|nr|code)(?![a-z]){_SEP}(?:(?:is|are)\b{_SEP})?)?"
-    r"([0-9]{4}(?:\s*(?:[,;]\s*(?:and\b|or\b|&)?|[/&+]|and\b|or\b)\s*(?:UN\s*[0-9]{4}|[0-9]{4}\b" + _FIGURE + r"))*)\b", re.IGNORECASE)
+    rf"\bU\.?\s*N\.?(?:\s*/\s*(?:ID|NA)\b)?{_SEP}{_WORDS}"
+    rf"({_ONE}(?:\s*{_JOIN}\s*(?:UN\s*{_ONE}|{_ONE}{_FIGURE}))*)", re.IGNORECASE)
 
 
 # Mock corporate credit ledger: customer -> available credit (USD).
