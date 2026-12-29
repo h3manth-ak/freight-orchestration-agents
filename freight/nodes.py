@@ -1,4 +1,6 @@
 """Graph nodes. Money and compliance decisions are plain code, never LLM output."""
+import hashlib
+import json
 import re
 
 from langchain_core.messages import AIMessage
@@ -10,6 +12,10 @@ from .state import MAX_RETRIES, RESET, AgentState, Shipment
 
 MAX_REQUEST = 4000   # characters; longer input is refused before any model sees it
 UN_NUMBER = re.compile(r"\bUN[\s-]?([0-9]{4})\b", re.IGNORECASE)
+
+
+# Mock corporate credit ledger: customer -> available credit (USD).
+CREDIT = {"ACME": 100_000, "SMALLCO": 20_000}
 
 
 def fresh_request() -> dict:
@@ -145,3 +151,37 @@ def compliance_agent(state: AgentState) -> dict:
         return failure("compliance", exc, state)
     return {"compliance": {**customs.model_dump(), "ref": ref},
             "messages": say(f"Duties ${customs.duty_usd:,}")}
+
+
+# ---- Node 4 ----------------------------------------------------------------
+def financial_auditor(state: AgentState) -> dict:
+    """Fan-in barrier. Decides the route; the edge function only reads it."""
+    failed = [n for n in ("logistics", "compliance") if not state.get(n)]
+    if failed:
+        counts = state.get("retry_counts", {})
+        exhausted = [n for n in failed if counts.get(n, 0) >= MAX_RETRIES]
+        if exhausted:
+            return {"route": "interrupt_for_human_override",
+                    "violations": [violation("MCP_RETRIES_EXHAUSTED", ", ".join(exhausted))]}
+        return {"route": "trigger_mcp_schema_retry", "violations": []}
+
+    s, lane, customs = state["shipment"], state["logistics"]["lane"], state["compliance"]
+    violations, total = [], None
+    if lane is None:
+        violations.append(violation("NO_VALID_LANE", "no lane matches the constraints"))
+    else:
+        total = lane["cost_usd"] + customs["duty_usd"] + customs["hazmat_surcharge_usd"]
+        credit = CREDIT.get(s["customer_id"], 0)   # unknown customer: no credit
+        if total > credit:
+            violations.append(violation("CREDIT_EXCEEDED", f"${total:,} > credit ${credit:,}"))
+        if total > s["budget_usd"]:
+            violations.append(violation(
+                "BUDGET_BREACHED", f"over budget by ${total - s['budget_usd']:,}", True))
+        if lane["transit_days"] > s["deadline_days"]:
+            violations.append(violation(
+                "DEADLINE_MISSED", f"{lane['transit_days']}d > {s['deadline_days']}d", True))
+    quote = json.dumps([s, lane, customs, total], sort_keys=True)
+    return {"violations": violations, "total_cost_usd": total,
+            "quote_hash": hashlib.sha256(quote.encode()).hexdigest()[:16],
+            "route": "interrupt_for_human_override" if violations else "dispatch_approved",
+            "messages": say(f"Audit: total={total} violations={len(violations)}")}
