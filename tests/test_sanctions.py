@@ -46,3 +46,7 @@ def test_outage_fails_closed():
     {"other_parties": ["Volkov Arms Trading"]}])
 def test_every_party_is_screened(party):
     assert screen(**party)["screening"]["status"] == "DENIED"
+
+
+def test_clear_result_replaces_earlier_findings():
+    assert screen()["violations"] == []

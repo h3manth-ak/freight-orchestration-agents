@@ -72,7 +72,7 @@ def sanctions_agent(state: AgentState) -> dict:
     verdicts = {h.verdict for h in result.results}
     status = "DENIED" if "DENIED" in verdicts else "REVIEW" if "REVIEW" in verdicts else "CLEAR"
     hits = [h.name for h in result.results if h.verdict != "CLEAR"]
-    update: dict = {"errors": errors,
+    update: dict = {"errors": errors, "violations": [],   # replaces any earlier finding
                     "screening": {"status": status, "hits": hits, "ref": ref},
                     "messages": say(f"Sanctions screening: {status}")}
     if status == "REVIEW":
