@@ -1,3 +1,4 @@
+from freight.nodes import un_numbers
 import pytest
 
 from freight.nodes import MAX_REQUEST, make_router, un_numbers
@@ -80,3 +81,13 @@ def test_awkward_un_spellings_are_caught(spelling):
                                   "UN numbers 3480 and 3090", "UN3480 + 3090", "UN3480; 3090"])
 def test_every_listed_un_number_is_caught(text):
     assert un_numbers(text) == ["UN3090", "UN3480"]
+
+
+@pytest.mark.parametrize("text,found", [
+    ("UN3480, 1200 kg", ["UN3480"]),
+    ("UN3480 and 1500 lbs of cells", ["UN3480"]),
+    ("UN3480, 2500 USD surcharge", ["UN3480"]),
+    ("UN numbers 3480, 3090", ["UN3090", "UN3480"]),
+    ("UN3480, UN1200 kg", ["UN1200", "UN3480"])])
+def test_figures_after_a_un_number_are_not_un_numbers(text, found):
+    assert un_numbers(text) == found
