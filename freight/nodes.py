@@ -2,6 +2,7 @@
 import hashlib
 import json
 import re
+import uuid
 
 from langchain_core.messages import AIMessage
 from pydantic import ValidationError
@@ -20,7 +21,7 @@ CREDIT = {"ACME": 100_000, "SMALLCO": 20_000}
 
 def fresh_request() -> dict:
     """Nothing derived from an earlier request on this thread may carry over."""
-    return {"screening": None, "logistics": None, "compliance": None, "status": None,
+    return {"request_id": uuid.uuid4().hex, "screening": None, "logistics": None, "compliance": None, "status": None,
             "dispatch_id": None, "total_cost_usd": None, "quote_hash": None,
             "human_decision": None, "reroute_count": 0, "allowed_modes": [],
             "route": None, "retry_counts": {RESET: 1}}
@@ -180,7 +181,7 @@ def financial_auditor(state: AgentState) -> dict:
         if lane["transit_days"] > s["deadline_days"]:
             violations.append(violation(
                 "DEADLINE_MISSED", f"{lane['transit_days']}d > {s['deadline_days']}d", True))
-    quote = json.dumps([s, lane, customs, total], sort_keys=True)
+    quote = json.dumps([state.get("request_id"), s, lane, customs, total], sort_keys=True)
     return {"violations": violations, "total_cost_usd": total,
             "quote_hash": hashlib.sha256(quote.encode()).hexdigest()[:16],
             "route": "interrupt_for_human_override" if violations else "dispatch_approved",

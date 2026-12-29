@@ -99,3 +99,7 @@ def test_a_new_request_on_the_same_thread_starts_clean(second):
         assert out["compliance"]["duty_usd"] == 10400
     else:
         assert not out["compliance"] and not out["logistics"] and not out["screening"]
+
+
+def test_a_repeat_order_gets_its_own_quote():
+    assert run()["quote_hash"] != run()["quote_hash"]

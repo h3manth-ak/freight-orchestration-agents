@@ -100,6 +100,7 @@ class AgentState(TypedDict, total=False):
     messages: Annotated[list[AnyMessage], bounded_messages]
     raw_request: str                  # cleared by Node 1 once parsed
     # Node 1
+    request_id: str                   # tells a repeat order from a replay
     shipment: dict | None             # Shipment.model_dump()
     # Node 2
     screening: dict | None            # {"status", "hits", "ref"}
