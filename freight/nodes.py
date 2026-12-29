@@ -138,6 +138,9 @@ def compliance_agent(state: AgentState) -> dict:
             "origin": s["origin"], "destination": s["destination"],
             "cargo_value_usd": s["cargo_value_usd"],
             "hazmat_un_number": s["hazmat_un_number"]}, Customs)
+        if s["hazmat_un_number"] and "dangerous_goods_declaration" not in customs.documents:
+            raise ToolFailure("MCP_SCHEMA_MISMATCH",
+                              f"{ref} no dangerous goods declaration for hazmat cargo")
     except ToolFailure as exc:
         return failure("compliance", exc, state)
     return {"compliance": {**customs.model_dump(), "ref": ref},

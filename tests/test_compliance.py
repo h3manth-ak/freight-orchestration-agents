@@ -1,6 +1,7 @@
 import pytest
 
-from freight import mcp_server
+from freight import mcp_server, nodes
+from freight.mcp_client import Customs
 from freight.nodes import compliance_agent
 
 SHIPMENT = {"origin": "US", "destination": "DE", "weight_kg": 10, "deadline_days": 30,
@@ -41,3 +42,10 @@ def test_completed_branch_is_not_repeated():
     mcp_server.FAULTS["assess_customs"] = 1
     assert assess(compliance={"duty_usd": 1}) == {}
     assert mcp_server.FAULTS["assess_customs"] == 1
+
+
+def test_hazmat_reply_without_a_declaration_is_refused(monkeypatch):
+    reply = Customs(duty_usd=1, hazmat_surcharge_usd=0, documents=[])
+    monkeypatch.setattr(nodes, "call_tool", lambda *args: (reply, "sha256:x"))
+    out = assess({"hazmat_un_number": "UN3480"})
+    assert "compliance" not in out and out["errors"][0]["code"] == "MCP_SCHEMA_MISMATCH"
