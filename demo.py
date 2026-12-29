@@ -1,6 +1,7 @@
 """Over-budget hazmat shipment: run to the pause, then resume with a decision.
 
-  python demo.py start
+  python demo.py start                 # offline parser, no key needed
+  python demo.py start --claude        # free-form text read by Claude (billed)
   python demo.py resume approve_override <quote_hash shown at the pause>
   python demo.py resume terminate
 Run the two commands separately: state survives in checkpoints.sqlite.
@@ -15,25 +16,44 @@ from langgraph.types import Command
 
 from freight import artifacts, mcp_server
 from freight.graph import build_graph
+from freight.parser import claude_extractor, rule_extractor
 
 REQUEST = ("customer_id: ACME; shipper: Northwind Chemicals; consignee: Rhine Coatings; "
            "origin: US; destination: DE; cargo: lithium batteries; weight_kg: 12000; "
            "cargo_value_usd: 100000; budget_usd: 45000; deadline_days: 30; "
            "hazmat_un_number: UN3480")
+FREE_REQUEST = (
+    "Hi, this is ACME. We need Northwind Chemicals to send 12 tonnes of lithium-ion "
+    "batteries (UN3480) from the US to Rhine Coatings in Germany. The cargo is worth "
+    "$100,000, our freight budget is $45,000 and it has to arrive within 30 days.")
 CONFIG = {"configurable": {"thread_id": "demo-1"}}
+
+
+def load_model_key(path: str = ".env") -> None:
+    """Take ANTHROPIC_API_KEY, and nothing else, from .env if it is not already set."""
+    if "ANTHROPIC_API_KEY" in os.environ or not os.path.exists(path):
+        return
+    with open(path) as file:
+        for line in file:
+            name, _, value = line.strip().partition("=")
+            if name == "ANTHROPIC_API_KEY" and value:
+                os.environ[name] = value.strip("\"'")
 
 
 def main(argv: list[str], database: str = "checkpoints.sqlite") -> None:
     # the demo keeps its own mock ledger, so resetting it touches nothing else
     os.environ.setdefault("ARTIFACT_DIR", ".artifacts/demo")
+    live = argv == ["start", "--claude"]
+    if live:
+        load_model_key()
     with SqliteSaver.from_conn_string(database) as saver:
-        graph = build_graph(saver)
-        if argv == ["start"]:
+        graph = build_graph(saver, claude_extractor() if live else rule_extractor)
+        if argv == ["start"] or live:
             saver.delete_thread("demo-1")
             # mock bookings use up credit, so each demo starts with an empty ledger
             shutil.rmtree(artifacts.root() / "dispatch", ignore_errors=True)
             mcp_server.FAULTS["find_routes"] = 1          # show one schema retry
-            out = graph.invoke({"raw_request": REQUEST}, CONFIG)
+            out = graph.invoke({"raw_request": FREE_REQUEST if live else REQUEST}, CONFIG)
         elif argv[:1] == ["resume"] and (
                 argv[1:] == ["terminate"]
                 or (len(argv) == 3 and argv[1] == "approve_override")):

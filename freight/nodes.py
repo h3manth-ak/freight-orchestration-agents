@@ -14,7 +14,7 @@ from pydantic import ValidationError
 
 from . import artifacts
 from .mcp_client import Customs, Routes, ToolFailure, call_tool, screen_parties
-from .parser import Extractor
+from .parser import Extractor, UnidentifiedHazard
 from .state import MAX_REROUTES, MAX_RETRIES, RESET, AgentState, Shipment
 
 MAX_REQUEST = 4000   # characters; longer input is refused before any model sees it
@@ -22,7 +22,7 @@ MAX_REQUEST = 4000   # characters; longer input is refused before any model sees
 _SEP = r"[\s#:().\[\]\-\u2010-\u2015\u2212]*"
 UN_NUMBER = re.compile(
     rf"\bU\.?\s*N\.?{_SEP}(?:(?:numbers?|num|nos?|nr)(?![a-z]){_SEP})?"
-    r"([0-9]{4}(?:\s*[,/&]\s*(?:UN\s*)?[0-9]{4})*)\b", re.IGNORECASE)
+    r"([0-9]{4}(?:\s*(?:[,/&+;]|and\b|or\b)\s*(?:UN\s*)?[0-9]{4})*)\b", re.IGNORECASE)
 
 
 # Mock corporate credit ledger: customer -> available credit (USD).
@@ -39,6 +39,7 @@ def fresh_request() -> dict:
     return {"request_id": uuid.uuid4().hex, "screening": None, "logistics": None, "compliance": None, "status": None,
             "dispatch_id": None, "total_cost_usd": None, "quote_hash": None,
             "human_decision": None, "reroute_count": 0, "allowed_modes": [],
+            "hazmat_required": False,
             "route": None, "retry_counts": {RESET: 1}}
 
 
@@ -102,6 +103,8 @@ def make_router(extract: Extractor):
         except ValidationError as exc:
             fields = ", ".join(".".join(map(str, e["loc"])) or "request" for e in exc.errors())
             return reject("INCOMPLETE_REQUEST", f"missing/invalid: {fields}", text)
+        except UnidentifiedHazard as exc:
+            return {**reject("HAZMAT_UNRESOLVED", str(exc), text), "hazmat_required": True}
         except Exception as exc:   # model or parser boundary: fail to a human
             return reject("EXTRACTION_FAILED", f"{type(exc).__name__}: {exc}", text)
         # whoever extracted it, every UN number in the text must be accounted for
@@ -109,6 +112,9 @@ def make_router(extract: Extractor):
         if set(declared) - {shipment.hazmat_un_number}:
             return reject("HAZMAT_UNRESOLVED", f"UN numbers not captured: {declared}",
                           text)
+        if shipment.hazmat_un_number and shipment.hazmat_un_number not in declared:
+            found = f"{shipment.hazmat_un_number} is not written in the request"
+            return {**reject("HAZMAT_UNRESOLVED", found, text), "hazmat_required": True}
         return {**fresh_request(), "declared_un": declared, "shipment": shipment.model_dump(), "raw_request": "", "violations": [],
                 "messages": say(f"Parsed {shipment.origin}->{shipment.destination}")}
 
@@ -281,6 +287,8 @@ def replan(state: AgentState, decision: dict) -> dict:
     declared = state.get("declared_un") or []
     if set(declared) - {shipment.hazmat_un_number}:
         return refused("HAZMAT_UNRESOLVED", f"request mentions {declared}")
+    if state.get("hazmat_required") and not shipment.hazmat_un_number:
+        return refused("HAZMAT_UNRESOLVED", "a UN number is required for this cargo")
     return {**fresh_request(), "request_id": state.get("request_id"),
             "human_decision": recorded(decision), "shipment": shipment.model_dump(),
             "raw_request": "", "violations": [], "allowed_modes": modes,

@@ -87,3 +87,9 @@ def test_only_bounded_decision_fields_are_stored(monkeypatch):
     out = decide(monkeypatch, {"action": "terminate", "reviewer": "a" * 900, "junk": "x" * 900})
     assert set(out["human_decision"]) == {"action", "reviewer"}
     assert len(out["human_decision"]["reviewer"]) == 200
+
+
+def test_unidentified_hazard_cannot_be_completed_as_ordinary_cargo(monkeypatch):
+    fields = {**SHIPMENT, "hazmat_un_number": None}
+    out = reroute(monkeypatch, fields, shipment=None, hazmat_required=True)
+    assert refusal(out) == "HAZMAT_UNRESOLVED"
