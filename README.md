@@ -26,7 +26,8 @@ python demo.py start --claude
 
 The `ant` CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart.
 Calls are billed to your account. The default model, `claude-opus-5-6`, needs 30-day
-data retention; `FREIGHT_MODEL` selects another.
+data retention. `FREIGHT_MODEL` can select another Claude model that supports `effort`
+and server-side fallbacks, such as `claude-sonnet-5-6`.
 
 - [Technical design](docs/design.md): state schema, topology, routing, memory lifecycle
 - [Requirements](docs/requirements.md)

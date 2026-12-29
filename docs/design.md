@@ -15,8 +15,8 @@ Only Node 1 calls a model, through the `Extractor` seam in
 - `claude_extractor` reads free-form text with Claude (`claude-opus-5-6` by default) using
   the Anthropic SDK and structured output. Every field may be left empty, so a missing
   value reaches a human instead of being invented. Refusals, cut-off replies and dangerous
-  goods without a UN number also go to a human. A policy decline is retried by the API on a
-  fallback model.
+  goods without a UN number also go to a human. Some policy declines may be retried by
+  the API on a fallback model.
 - `rule_extractor`, the default, reads `key: value;` text offline, so tests and the basic
   demo need no key.
 
@@ -249,8 +249,10 @@ the client connects to it in memory; `mcp_client.TARGET` can be a URL or stdio p
 - Lane acceptance of dangerous goods is taken from the routing tool.
 - `reviewer` is free text. There are no approval authority levels.
 - `reroute` and `terminate` are not tied to a particular quote.
-- The audit trail is partial: a clear final screening is not recorded in the booking, and
-  a later decision replaces the earlier one in state.
+- The audit trail is partial: a later decision replaces the earlier one in state.
+- The customer account is whatever the request text claims; it is not authenticated. An
+  unrecognised spelling of a name gets no credit and can only be terminated. In production
+  it would come from the signed-in caller, not from the text.
 
 **Operations**
 - The mock covers ten countries. An unsupported code cannot be changed by a reroute.
