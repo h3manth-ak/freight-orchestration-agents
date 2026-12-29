@@ -12,8 +12,10 @@ and approvals are deterministic.
 Only Node 1 can call a model, through the `Extractor` seam in
 [`parser.py`](../freight/parser.py). `llm_extractor` wraps any LangChain chat model with
 structured output; it is tested with a stand-in and **has not been run against a real
-model**. The default `rule_extractor` reads `key: value;` text, not free prose. The other
-"agents" are deterministic nodes that call MCP tools.
+model**. The default `rule_extractor` reads `key: value;` text, so **as shipped the system
+does not handle free-form requests**. Every other node is deterministic. With a model, the
+extracted figures (budget, value, weight, countries) are only checked for format; UN
+numbers are the one value cross-checked against the text.
 
 ## 2. Graph topology
 
@@ -97,9 +99,11 @@ def add_counts(old, new):            # increments, safe for parallel writers
 
 - 3A and 3B write different keys. The keys they share have reducers.
 - Retry counters are separate from the error list, so trimming history cannot reset a limit.
-- Loops are bounded: 3 attempts per MCP call site, 2 reroutes per request. A refused
+- Loops are bounded: 2 reroutes per request, and 3 tool attempts per plan (a reroute
+  starts the count again). Each screening makes up to 3 attempts of its own. A refused
   human decision repeats only when a human sends new input.
-- Node 1 resets everything derived from the previous request on the same thread.
+- Node 1 resets the results derived from the previous request on the same thread. The
+  bounded `messages` and `errors` histories carry over.
 
 ## 4. Routing after Node 4
 
@@ -146,23 +150,31 @@ different process can resume.
 | `SANCTIONS_REVIEW`, `SCREENING_UNAVAILABLE` | no | yes | yes |
 | `INVALID_REQUEST`, `INCOMPLETE_REQUEST`, `EXTRACTION_FAILED`, `HAZMAT_UNRESOLVED` | no | yes | yes |
 
-A denied party ends the run and never reaches a human.
+`reroute` is offered only while fewer than 2 have been used. `approve_override` needs
+*every* violation to be waivable, so a budget breach with a credit breach cannot be
+approved.
+
+A party **screened** as denied ends the run. A request rejected by Node 1 reaches a human
+before any screening, so its raw text may name a denied party; a reroute screens it.
 
 - An approval must carry the current `quote_hash`, which is unique to the request.
 - On a parsed shipment a reroute may change only budget, deadline and transport modes.
   It is screened again and re-quoted.
-- A UN number seen in the request cannot be dropped by completing the request by hand.
+- A UN number written as `UN1234`, `UN 1234` or `UN-1234` cannot be dropped by completing
+  the request by hand. Other spellings are not recognised (see limitations).
 - An override is screened once more before booking.
 - The node has no side effects before `interrupt()`, because it re-runs on resume.
-- The booking record is written to a temporary file and hard-linked into place, so a
-  replay cannot book twice and a partial write is not a booking.
+- The booking record is written to a temporary file and hard-linked into place. Replaying
+  the dispatch step for the same request and quote does not book twice, and a failed write
+  is not a booking. The file is not flushed to disk explicitly (power loss is not covered).
 
 ## 6. State memory lifecycle
 
 1. **Offload at the boundary.** [`call_tool`](../freight/mcp_client.py) stores the raw
    reply by content hash and returns a validated projection plus a `sha256:` ref.
 2. **Allow-list by schema.** Fields outside the Pydantic model, such as lane telemetry and
-   tariff schedules, never enter state. Lists and names in replies are size-limited.
+   tariff schedules, never enter state. Reply lists and lane and document strings are
+   size-limited.
 3. **Reduce early.** 3A keeps one lane and an option count.
 4. **Consume and clear.** Node 1 empties `raw_request` once parsed. A rejected request is
    kept, capped at 4,000 characters, for the reviewer.
@@ -170,11 +182,12 @@ A denied party ends the run and never reaches a human.
 6. **Scope model input.** The extractor sees only the request text. A model node added
    later should receive the fields it needs, not the whole state.
 
-Measured in [`test_memory.py`](../tests/test_memory.py) on the demo request: about 2,100
-characters of state for about 106,000 characters of raw replies.
+Measured on the demo request at the human pause: about 2,100 characters of state for about
+106,000 characters of raw replies. [`test_memory.py`](../tests/test_memory.py) enforces
+under 6,000 and over 80,000.
 
-**Not solved by this:** earlier checkpoints still hold the original request, and artifacts
-are never deleted. Production needs a retention policy for both.
+**Not solved by this:** `declared_un` and `human_decision` are not size-capped, earlier
+checkpoints still hold the original request, and artifacts are never deleted. Production needs a retention policy for both.
 
 ## 7. MCP integration
 
@@ -202,14 +215,33 @@ the client connects to it in memory; `mcp_client.TARGET` can be a URL or stdio p
 
 ## 9. Known limitations
 
-- Credit is checked but not reserved, so concurrent orders could together exceed a limit.
-- Watchlist matching is exact after normalisation; no fuzzy or transliteration matching.
-- With a model extractor, listing every named party depends on the model.
-- A hazmat mention without a UN number is not detected.
-- A reviewer completing an unparsed request is trusted to enter the right parties.
-- `reroute` and `terminate` are not tied to a particular quote.
+**Input and extraction**
+- Free-form text needs a model extractor; the demo has no option to plug one in.
+- With a model, listing every named party depends on the model.
+- Hazmat is detected only from `UN1234`, `UN 1234` or `UN-1234`. A form such as
+  `UN No. 3480`, or a description without a number, is missed.
+- One UN number per shipment. A request with two can only be terminated.
+- A reviewer completing a rejected request is trusted to enter the right parties.
+
+**Money and booking**
+- Bookings never consume credit: each order is checked against the full limit, so
+  successive or concurrent orders can together exceed it.
+- Resubmitting the same order is a new request and books again.
 - Quotes do not expire, and rates are not refreshed before an approved override.
-- `reviewer` is free text, not an authenticated identity.
+- Replaying an approved dispatch screens again first, so it can report a hold even though
+  the booking record already exists.
+
+**Compliance and approval**
+- Screening covers party names only (the customer by its ID); no country or goods
+  embargo checks. Matching is exact after normalisation.
 - Lane acceptance of dangerous goods is taken from the routing tool.
+- `reviewer` is free text. There are no approval authority levels.
+- `reroute` and `terminate` are not tied to a particular quote.
+- The audit trail is partial: a clear final screening is not recorded in the booking, and
+  a later decision replaces the earlier one in state.
+
+**Operations**
+- The mock covers ten countries. An unsupported code fails three times and cannot be
+  changed by a reroute.
 - No transport backoff, tracing or CI workflow. SQLite and local files would be replaced
   by Postgres and object storage.

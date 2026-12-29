@@ -8,6 +8,8 @@ been connected; the default parser reads `key: value;` requests.
 
 ## Run it
 
+Tested with Python 3.13.
+
 ```bash
 pip install -r requirements.txt
 pytest -q
