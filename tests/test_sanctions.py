@@ -12,8 +12,9 @@ def isolate(tmp_path, monkeypatch):
     mcp_server.FAULTS.clear()
 
 
-def screen(consignee="Rhine Coatings"):
-    return sanctions_agent({"shipment": {"shipper": "Northwind", "consignee": consignee}})
+def screen(consignee="Rhine Coatings", **parties):
+    return sanctions_agent({"shipment": {
+        "customer_id": "ACME", "shipper": "Northwind", "consignee": consignee, **parties}})
 
 
 @pytest.mark.parametrize("name,status", [("Rhine Coatings", "CLEAR"),
@@ -38,3 +39,10 @@ def test_outage_fails_closed():
     out = screen()
     assert out["screening"]["status"] == "UNKNOWN" and len(out["errors"]) == 3
     assert out["violations"][0]["code"] == "SCREENING_UNAVAILABLE"
+
+
+@pytest.mark.parametrize("party", [
+    {"shipper": "Volkov Arms Trading"}, {"customer_id": "Volkov Arms Trading"},
+    {"other_parties": ["Volkov Arms Trading"]}])
+def test_every_party_is_screened(party):
+    assert screen(**party)["screening"]["status"] == "DENIED"

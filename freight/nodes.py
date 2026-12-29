@@ -53,9 +53,10 @@ def sanctions_agent(state: AgentState) -> dict:
     """Fails closed: no verdict means no logistics computing."""
     s = state["shipment"]
     errors: list = []
+    names = [s["customer_id"], s["shipper"], s["consignee"], *s.get("other_parties", [])]
     for attempt in range(1, MAX_RETRIES + 1):
         try:
-            result, ref = screen_parties([s["shipper"], s["consignee"]])
+            result, ref = screen_parties(names)
             break
         except ToolFailure as exc:
             errors.append({"node": "sanctions", "code": exc.code,
