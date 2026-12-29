@@ -78,7 +78,7 @@ def make_router(extract: Extractor):
     def reject(code: str, detail: str, text: str) -> dict:
         # nothing was parsed, so keep the (capped) text for the human reviewer
         return {**fresh_request(), "shipment": None, "raw_request": text[:MAX_REQUEST],
-                "declared_un": un_numbers(text),   # from the full text, not the kept part
+                "declared_un": un_numbers(text)[:10],   # from the full text, not the kept part
                 "violations": [violation(code, detail)],
                 "messages": say(f"Cannot parse request: {detail[:200]}")}
 
@@ -239,6 +239,12 @@ def refused(code: str, detail: str) -> dict:
             "errors": [{"node": "human", "code": code, "detail": detail, "attempt": 1}]}
 
 
+def recorded(decision: dict) -> dict:
+    """Keep only the fields we act on, at a bounded size."""
+    return {k: str(decision[k])[:200] for k in ("action", "reviewer", "quote_hash")
+            if decision.get(k) is not None}
+
+
 def replan(state: AgentState, decision: dict) -> dict:
     """Apply a reviewer's changes and discard everything derived from the old plan."""
     updates = decision.get("updates") or {}
@@ -261,7 +267,7 @@ def replan(state: AgentState, decision: dict) -> dict:
     if set(declared) - {shipment.hazmat_un_number}:
         return refused("HAZMAT_UNRESOLVED", f"request mentions {declared}")
     return {**fresh_request(), "request_id": state.get("request_id"),
-            "human_decision": decision, "shipment": shipment.model_dump(),
+            "human_decision": recorded(decision), "shipment": shipment.model_dump(),
             "raw_request": "", "violations": [], "allowed_modes": modes,
             "reroute_count": (state.get("reroute_count") or 0) + 1}
 
@@ -284,9 +290,9 @@ def human_override(state: AgentState) -> dict:
     if action == "approve_override":
         if decision.get("quote_hash") != state.get("quote_hash"):
             return refused("STALE_APPROVAL", "approval does not match the current quote")
-        return {"human_decision": decision}
+        return {"human_decision": recorded(decision)}
     if action == "terminate":
-        return {"human_decision": decision, "status": "TERMINATED"}
+        return {"human_decision": recorded(decision), "status": "TERMINATED"}
     return replan(state, decision)
 
 

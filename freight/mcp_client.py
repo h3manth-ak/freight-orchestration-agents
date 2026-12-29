@@ -25,7 +25,7 @@ class Reply(BaseModel):
 
 
 class ScreenHit(Reply):
-    name: str
+    name: str = Field(max_length=200)
     verdict: Literal["CLEAR", "REVIEW", "DENIED"]
 
 
