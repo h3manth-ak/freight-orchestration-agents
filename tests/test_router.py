@@ -67,3 +67,15 @@ def test_common_un_number_spellings_are_caught(spelling):
 @pytest.mark.parametrize("text", ["run 3480", "UN 34801", "in June 2026", "fun3480"])
 def test_other_numbers_are_not_un_numbers(text):
     assert un_numbers(text) == []
+
+
+@pytest.mark.parametrize("spelling", [
+    "UN No3480", "UNNO3480", "UN number3480", "UN\u20133480", "UN Nos. 3480", "UN Nr. 3480",
+    "U. N. 3480", "UN (3480)", "UN\u200b3480"])
+def test_awkward_un_spellings_are_caught(spelling):
+    assert un_numbers(f"batteries {spelling} on pallets") == ["UN3480"]
+
+
+@pytest.mark.parametrize("text", ["UN 3480, 3090", "UN3480/UN3090", "UN 3480 & 3090"])
+def test_every_listed_un_number_is_caught(text):
+    assert un_numbers(text) == ["UN3090", "UN3480"]

@@ -4,6 +4,7 @@ import json
 import os
 import re
 import tempfile
+import unicodedata
 import uuid
 from pathlib import Path
 
@@ -17,9 +18,11 @@ from .parser import Extractor
 from .state import MAX_REROUTES, MAX_RETRIES, RESET, AgentState, Shipment
 
 MAX_REQUEST = 4000   # characters; longer input is refused before any model sees it
-# UN3480, UN 3480, UN-3480, U.N. 3480, UN No. 3480, UN number: 3480, UN#3480
+# UN3480, U.N. 3480, UNNo3480, "UN numbers 3480, 3090", with any dash or bracket
+_SEP = r"[\s#:().\[\]\-\u2010-\u2015\u2212]*"
 UN_NUMBER = re.compile(
-    r"\bU\.?N\.?[\s#:-]*(?:(?:number|num|no)\b\.?[\s#:-]*)?([0-9]{4})\b", re.IGNORECASE)
+    rf"\bU\.?\s*N\.?{_SEP}(?:(?:numbers?|num|nos?|nr)(?![a-z]){_SEP})?"
+    r"([0-9]{4}(?:\s*[,/&]\s*(?:UN\s*)?[0-9]{4})*)\b", re.IGNORECASE)
 
 
 # Mock corporate credit ledger: customer -> available credit (USD).
@@ -56,7 +59,11 @@ def available_credit(customer_id: str) -> int:
 
 
 def un_numbers(text: str) -> list[str]:
-    return sorted({"UN" + digits for digits in UN_NUMBER.findall(text)})
+    # full-width characters and invisible ones must not hide a number
+    plain = "".join(c for c in unicodedata.normalize("NFKC", text)
+                    if unicodedata.category(c) != "Cf")
+    return sorted({"UN" + digits for found in UN_NUMBER.findall(plain)
+                   for digits in re.findall(r"[0-9]{4}", found)})
 
 
 def say(text: str) -> list:
